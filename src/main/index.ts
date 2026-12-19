@@ -5,6 +5,10 @@ import fs from 'fs'
 // 为什么不用 app.getVersion()：直接运行 electron ./dist/main/index.cjs 时它返回 Electron 自身版本
 // （如 44.5.1），而不是应用版本。构建期从 package.json 内联版本号才能同时覆盖开发与打包。
 import packageJson from '../../package.json'
+import { guardProcessStdio } from './process-stdio-guard'
+
+// 必须早于任何 console.*：终端/脚本退出后管道已断，之后主进程的普通日志也会触发 EPIPE 并被当成内部错误弹框
+guardProcessStdio()
 
 // 强制为 Windows 任务栏注册专属 AppUserModelId，彻底解除与默认 electron.exe 图标的关联
 if (process.platform === 'win32' && app) {
