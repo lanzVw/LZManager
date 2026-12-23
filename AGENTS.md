@@ -111,7 +111,7 @@ npm start
 - 进入 `1.x` 后，破坏性变更只允许在主位升级时发生；次位与修订位保持兼容
 - 一个发版周期内可以有多条功能提交，但**只在发版时改一次版本号**：不要每加一个功能就 bump，也不要攒着等下次一起改
 - 发版流程：`git status` 干净 → 四项检查（`npm test` / `typecheck` / `lint` / `build`；素材有变更时加 `npm run check:assets`）通过 → `npm version <版本> --no-git-tag-version`（同步 `package.json` 与 `package-lock.json`）→ **同时更新关于页 `UPDATE_NOTES`（`src/renderer/pages/SettingsPage.tsx`）及其日期** → 提交 `chore(release): 版本号改为 x.y.z`，正文列出本版包含的功能提交。版本号与更新内容必须一起改、一起提交；版本号与这次提交可在开发确认无误后自动执行；创建/推送 `v<version>` 标签、`npm run dist` 打包、上传 GitHub Release 必须等维护者明确指令后再做
-- 当前远端为 `origin`（`https://github.com/lanzVw/LZ-Manager.git`），`master` 为唯一分支；`v<version>` 标签与 GitHub Release 已启用，安装包通过 GitHub API 上传，`electron-builder` 的 `publish` 仍为 `null`
+- 当前远端为 `origin`（`https://github.com/lanzVw/LZManager.git`，GitHub 仓库名不含连字符；`LZ-Manager` 的旧 URL 会重定向），`master` 为唯一分支；`v<version>` 标签与 GitHub Release 已启用，安装包通过 GitHub API 上传，`electron-builder` 的 `publish` 仍为 `null`
 - 发版后的安装包冒烟、代码签名、CI 与自动更新等收尾项见 [`docs/发版收尾清单.md`](docs/发版收尾清单.md)
 
 ## 编码约定
