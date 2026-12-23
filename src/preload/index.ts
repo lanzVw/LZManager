@@ -163,9 +163,6 @@ const flairxApi = {
     ipcRenderer.invoke('persist:lockVariables', modFullPath),
   unlockModVariables: (modFullPath: string): Promise<{ success: boolean; count: number; error?: string }> =>
     ipcRenderer.invoke('persist:unlockVariables', modFullPath),
-  /** 把锁定值写回 d3dx_user.ini 并尝试游戏内热刷新 */
-  restoreLockedVariables: (modFullPath: string): Promise<{ success: boolean; count: number; error?: string; liveApplied?: boolean; reloadReason?: string }> =>
-    ipcRenderer.invoke('persist:restoreLocked', modFullPath),
   clearPersistCache: () => ipcRenderer.invoke('persist:clearCache'),
   resetModIni: (
     params: { modFullPath?: string; characterName?: string; modName?: string } | string
@@ -427,6 +424,11 @@ const flairxApi = {
     const listener = (_: any, data: any) => callback(data)
     ipcRenderer.on('game:changed', listener)
     return () => ipcRenderer.removeListener('game:changed', listener)
+  },
+  onPersistLockChanged: (callback: (data: { modPath: string }) => void) => {
+    const listener = (_: any, data: any) => callback(data)
+    ipcRenderer.on('persist:lockChanged', listener)
+    return () => ipcRenderer.removeListener('persist:lockChanged', listener)
   },
   onConfigChanged: (callback: (config: AppConfig) => void) => {
     const listener = (_: any, config: AppConfig) => callback(config)

@@ -1730,6 +1730,17 @@ function setupIpc() {
   })
 
   // 手动锁定的一套参数快照：写进 Mod 目录的 mod.json，不受缓存上限与「清空缓存」影响
+  // 主窗与 overlay 各有一份 React 树，锁定状态与恢复后的数值只能靠事件同步；走专用轻量事件而非
+  // game:changed，避免为改一行 mod.json 让 overlay 整库重扫
+  const broadcastPersistLockChanged = (modPath: string) => {
+    const payload = { modPath }
+    for (const win of [mainWindow, overlayManager.getWindow()]) {
+      try {
+        if (win && !win.isDestroyed()) win.webContents.send('persist:lockChanged', payload)
+      } catch (_) {}
+    }
+  }
+
   ipcMain.handle('persist:lockVariables', async (_, modFullPath: string) =>
     serializePersistOperation(async () => {
       const g = configStore.getActiveGame()
@@ -1742,7 +1753,10 @@ function setupIpc() {
         return { success: false, count: 0, error: '云端归档任务进行中，请稍后再试' }
       }
       const res = modEngine.lockPersistVariables(safeModPath)
-      if (res.success) scheduleCloudMetaSync(g.id)
+      if (res.success) {
+        scheduleCloudMetaSync(g.id)
+        broadcastPersistLockChanged(safeModPath)
+      }
       return res
     })
   )
@@ -1759,32 +1773,11 @@ function setupIpc() {
         return { success: false, count: 0, error: '云端归档任务进行中，请稍后再试' }
       }
       const res = modEngine.unlockPersistVariables(safeModPath)
-      if (res.success) scheduleCloudMetaSync(g.id)
+      if (res.success) {
+        scheduleCloudMetaSync(g.id)
+        broadcastPersistLockChanged(safeModPath)
+      }
       return res
-    })
-  )
-
-  ipcMain.handle('persist:restoreLocked', async (_, modFullPath: string) =>
-    serializePersistOperation(async () => {
-      const g = configStore.getActiveGame()
-      if (!g) return { success: false, count: 0, error: '未选择游戏' }
-      const envRoot = getEnvRootForGame(g)
-      const safeModPath = modEngine.resolvePathInsideModRoot(modFullPath)
-      if (!safeModPath || !fs.existsSync(safeModPath)) {
-        return { success: false, count: 0, error: 'Mod 目录不存在或超出 Mods 根目录' }
-      }
-      if (cloudArchiveService.isModLocked(g.id, safeModPath)) {
-        return { success: false, count: 0, error: '云端归档任务进行中，请稍后再试' }
-      }
-      const res = modEngine.restorePersistLock(safeModPath)
-      if (!res.success) return res
-      const live = await applyPersistLiveValue(
-        envRoot,
-        res.liveApply,
-        () => modEngine.restorePersistLock(safeModPath),
-        persistLiveDeps
-      )
-      return { ...res, ...live, applyMode: 'reload' }
     })
   )
 

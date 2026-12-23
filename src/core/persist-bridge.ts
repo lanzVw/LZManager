@@ -28,8 +28,6 @@ export interface ModPersistVariable {
   iniFile: string
   alias?: string
   valueLabels?: Record<string, string>
-  /** mod.json 里手动锁定过的值；未锁定为 undefined */
-  lockedValue?: string
 }
 
 export interface ModPersistInfo {
@@ -638,10 +636,6 @@ export class PersistBridgeManager {
       if (vLabels[v.name] || vLabels[v.canonicalName]) {
         v.valueLabels = vLabels[v.name] || vLabels[v.canonicalName]
       }
-      if (lock) {
-        const locked = lock.values[this.lockValueKey(v.namespace, v.name)]
-        if (locked !== undefined) v.lockedValue = locked
-      }
     }
 
     return result
@@ -658,6 +652,23 @@ export class PersistBridgeManager {
       .replace(/[\\/]+/g, '\\')
       .replace(/^\\+|\\+$/g, '')
       .toLowerCase()
+  }
+
+  /** 取该变量合法可用的锁定值；未锁定或含非法字符返回 undefined */
+  private resolveLockedValue(lock: ModPersistLock | undefined, namespace: string, name: string): string | undefined {
+    if (!lock) return undefined
+    const locked = lock.values[this.lockValueKey(namespace, name)]
+    if (locked === undefined || /[\r\n;#[\]=\\]/.test(locked)) return undefined
+    return locked
+  }
+
+  /** 锁定优先的变量解析：启用恢复与批量自愈共用，避免自愈把漂移值固化进 state */
+  private applyLockOverrides(variables: ModPersistVariable[], lock?: ModPersistLock): ModPersistVariable[] {
+    if (!lock) return variables
+    return variables.map((v) => {
+      const locked = this.resolveLockedValue(lock, v.namespace, v.name)
+      return v.supported && locked !== undefined ? { ...v, currentValue: locked } : v
+    })
   }
 
   private readLockFromMeta(meta: any): ModPersistLock | undefined {
@@ -739,58 +750,6 @@ export class PersistBridgeManager {
       meta.updatedAt = new Date().toISOString()
       fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
       return { success: true, count }
-    } catch (err: any) {
-      return { success: false, count: 0, error: err.message }
-    }
-  }
-
-  /**
-   * 把锁定值写回 d3dx_user.ini 与 state 缓存，并返回 liveApply 供游戏内热刷新。
-   * 只覆盖快照里存在的变量；快照里已删除的变量保持当前值。
-   */
-  public restoreLockedVariables(
-    envRoot: string,
-    modsRoot: string,
-    modFullPath: string
-  ): PersistLockResult {
-    try {
-      if (!envRoot || !modsRoot || !modFullPath) {
-        return { success: false, count: 0, error: '游戏运行环境或 Mod 路径无效' }
-      }
-      const info = this.getModPersistInfo(modFullPath, modsRoot, envRoot)
-      const lock = info.lock
-      if (!lock) return { success: false, count: 0, error: '此 Mod 尚未锁定参数' }
-
-      const d3dxUserPath = path.join(envRoot, 'd3dx_user.ini')
-      const { prefixLines, constantsMap, suffixLines } = fs.existsSync(d3dxUserPath)
-        ? this.readD3dxUserConstants(d3dxUserPath)
-        : { prefixLines: [], constantsMap: new Map(), suffixLines: [] }
-
-      const applied: Array<{ namespace: string; name: string; value: string }> = []
-      const nextVariables = info.variables.map((v) => {
-        if (!v.supported) return v
-        const locked = lock.values[this.lockValueKey(v.namespace, v.name)]
-        if (locked === undefined) return v
-        // 与 updateModVariable 用同一套拒绝字符：快照可能来自手改或旧版 mod.json，
-        // 不能因为「值来自我们自己的文件」就放宽对 d3dx_user.ini 的注入面
-        if (/[\r\n;#[\]=\\]/.test(locked)) return v
-        this.setD3dxUserConstant(constantsMap, `$\\${v.namespace}\\${v.name}`, locked)
-        applied.push({ namespace: v.namespace, name: v.name, value: locked })
-        return { ...v, currentValue: locked }
-      })
-      if (applied.length === 0) {
-        return { success: false, count: 0, error: '锁定值与该 Mod 当前变量不匹配，请重新锁定' }
-      }
-
-      this.writeD3dxUserConstants(d3dxUserPath, constantsMap, prefixLines, suffixLines)
-      // d3dx_user.ini 已经落盘，state 缓存写失败不能让整体报失败——用户会以为没恢复，
-      // 而实际下次启动游戏读的就是新值。缓存只是兜底，允许降级。
-      try {
-        this.writeBridgeStateFiles(envRoot, nextVariables, { modsRoot, modFullPath })
-      } catch (stateErr) {
-        console.warn('[persist-bridge] 恢复锁定参数后写 state 缓存失败（d3dx_user.ini 已更新）:', stateErr)
-      }
-      return { success: true, count: applied.length, liveApply: this.buildLiveApply(applied) }
     } catch (err: any) {
       return { success: false, count: 0, error: err.message }
     }
@@ -985,14 +944,15 @@ export class PersistBridgeManager {
     const source = { modsRoot, modFullPath }
 
     if (enabling) {
-      // 1. 将该 Mod 的持久化值写回 d3dx_user.ini
-      for (const v of info.variables) {
+      // 1. 将该 Mod 的持久化值写回 d3dx_user.ini（锁定过的 Mod 以锁定值为准）
+      const syncedVariables = this.applyLockOverrides(info.variables, info.lock)
+      for (const v of syncedVariables) {
         if (!v.supported) continue
         const qualifiedKey = `$\\${v.namespace}\\${v.name}`
         this.setD3dxUserConstant(constantsMap, qualifiedKey, v.currentValue)
       }
       this.writeD3dxUserConstants(d3dxUserPath, constantsMap, prefixLines, suffixLines)
-      this.writeBridgeStateFiles(envRoot, info.variables, source)
+      this.writeBridgeStateFiles(envRoot, syncedVariables, source)
       return true
     } else {
       // 停用前把桥接变量当前值固化到 state 文件，重新启用时仍可加载
@@ -1129,6 +1089,7 @@ export class PersistBridgeManager {
       if (!info.hasPersist) {
         return { success: false, error: '此 Mod 未检测到可持久化变量' }
       }
+      if (info.lock) return { success: false, error: '需解锁后才能操作' }
 
       const d3dxUserPath = path.join(envRoot, 'd3dx_user.ini')
       const { prefixLines, constantsMap, suffixLines } = fs.existsSync(d3dxUserPath)
@@ -1185,6 +1146,7 @@ export class PersistBridgeManager {
       }
       const info = this.getModPersistInfo(modFullPath, modsRoot, envRoot)
       if (!info.hasPersist) return { success: true, resetCount: 0 }
+      if (info.lock) return { success: false, resetCount: 0, error: '需解锁后才能操作' }
 
       const d3dxUserPath = path.join(envRoot, 'd3dx_user.ini')
       const { prefixLines, constantsMap, suffixLines } = fs.existsSync(d3dxUserPath)
@@ -1235,12 +1197,15 @@ export class PersistBridgeManager {
           const modPath = path.join(charPath, md.name)
           const info = this.getModPersistInfo(modPath, modsRoot, envRoot)
           if (info.hasPersist) {
+            const effectiveVariables = this.applyLockOverrides(info.variables, info.lock)
             // touch: false —— 自愈是批量行为，刷新 mtime 会把所有 state 的“最近使用时间”抹平，
             // 让 pruneCache 的 LRU 失去意义。
-            this.writeBridgeStateFiles(envRoot, info.variables, { modsRoot, modFullPath: modPath, touch: false })
-            for (const v of info.variables) {
+            this.writeBridgeStateFiles(envRoot, effectiveVariables, { modsRoot, modFullPath: modPath, touch: false })
+            for (const v of effectiveVariables) {
+              if (!v.supported) continue
               const qualifiedKey = `$\\${v.namespace}\\${v.name}`
-              if (v.supported && !constantsMap.has(qualifiedKey.toLowerCase())) {
+              // 命中的锁定值直接写回 constantsMap；未命中的只补缺键，不覆盖游戏当前值
+              if (this.resolveLockedValue(info.lock, v.namespace, v.name) !== undefined || !constantsMap.has(qualifiedKey.toLowerCase())) {
                 this.setD3dxUserConstant(constantsMap, qualifiedKey, v.currentValue)
               }
             }

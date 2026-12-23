@@ -452,14 +452,6 @@ export class ModEngine {
     return result
   }
 
-  public restorePersistLock(modDir: string) {
-    const safeDir = this.resolveInsideModRoot(modDir)
-    if (!this.persistBridgeManager || !this.envRoot || !safeDir) {
-      return { success: false, count: 0, error: 'Persist Bridge 未启用或 Mod 路径无效' }
-    }
-    return this.persistBridgeManager.restoreLockedVariables(this.envRoot, this.modFolderPath, safeDir)
-  }
-
   public unlockPersistVariables(modDir: string) {
     const safeDir = this.resolveInsideModRoot(modDir)
     if (!this.persistBridgeManager || !safeDir) {

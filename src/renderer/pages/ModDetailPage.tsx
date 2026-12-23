@@ -44,7 +44,8 @@ import {
   CloudOff,
   CloudUpload,
   CloudDownload,
-  Lock
+  Lock,
+  LockOpen
 } from 'lucide-react'
 import { parseIniHotkeys, ParsedHotkey } from '../overlay/iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey, isNonKeyboardHotkey } from '../overlay/hotkeyPresentation'
@@ -250,7 +251,6 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [updatingVar, setUpdatingVar] = useState<string | null>(null)
   const [resettingVars, setResettingVars] = useState<boolean>(false)
   const [lockingVars, setLockingVars] = useState<boolean>(false)
-  const [persistToast, setPersistToast] = useState<string | null>(null)
   const [editingVar, setEditingVar] = useState<ModPersistVariable | null>(null)
   const [editingAliasName, setEditingAliasName] = useState<string>('')
   const [savingAlias, setSavingAlias] = useState<boolean>(false)
@@ -409,6 +409,17 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     void loadDetailsRef.current()
   }, [cloudStateEvent, detailModKey, activeGame?.id])
 
+  // 悬浮窗里锁定或解锁后，主窗详情页也要跟着刷新（两棵 React 树不共享状态）
+  useEffect(() => {
+    const unsubscribe = window.flairx?.onPersistLockChanged?.((payload) => {
+      if (!details?.fullPath || !payload?.modPath) return
+      if (payload.modPath.replace(/\\/g, '/').toLowerCase() === details.fullPath.replace(/\\/g, '/').toLowerCase()) {
+        void loadDetailsRef.current()
+      }
+    })
+    return () => { unsubscribe?.() }
+  }, [details?.fullPath])
+
   // 切换外观分区
   const handleMoveSection = async (nextSecId: string) => {
     if (!details) return
@@ -438,8 +449,8 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   }
 
   // 一次性提示定时器句柄：重复设置前先清旧定时器（避免旧定时器掐掉新提示），卸载时统一清理
-  const toastTimersRef = useRef<{ persist?: number; saved?: number; copied?: number }>({})
-  const scheduleToastClear = (key: 'persist' | 'saved' | 'copied', delay: number, clear: () => void) => {
+  const toastTimersRef = useRef<{ saved?: number; copied?: number }>({})
+  const scheduleToastClear = (key: 'saved' | 'copied', delay: number, clear: () => void) => {
     const prev = toastTimersRef.current[key]
     if (prev) window.clearTimeout(prev)
     toastTimersRef.current[key] = window.setTimeout(() => {
@@ -457,15 +468,18 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     }
   }, [])
 
-  // 展示 persist 提示条并安排 3s 自动消失（重复提示会重置计时器）
+  // persist 提示统一走浮动 toast：内嵌提示条会撑开页面布局，把下面的参数卡往下推
   const showPersistToast = (msg: string) => {
-    setPersistToast(msg)
-    scheduleToastClear('persist', 3000, () => setPersistToast(null))
+    toast.info(msg)
   }
 
   // 切换/循环修改 Mod 变量数值
   const handleUpdateVariable = async (v: ModPersistVariable, targetVal?: string) => {
     if (!details) return
+    if (persistInfo?.lock) {
+      showPersistToast('需解锁后才能操作')
+      return
+    }
     const allowed = v.allowedValues && v.allowedValues.length > 0 ? v.allowedValues : []
     let nextVal = targetVal
     if (nextVal === undefined) {
@@ -531,6 +545,10 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 重置该 Mod 全部设定数值为默认值
   const handleResetVariables = async () => {
     if (!details || !persistInfo) return
+    if (persistInfo.lock) {
+      showPersistToast('需解锁后才能操作')
+      return
+    }
     setResettingVars(true)
     try {
       const res = await window.lz.resetModVariables(details.fullPath)
@@ -559,7 +577,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     try {
       const res = await window.lz.lockModVariables(details.fullPath)
       if (res?.success) {
-        showPersistToast(`已锁定当前 ${res.count} 项参数，之后可随时一键恢复`)
+        showPersistToast(`已锁定当前 ${res.count} 项参数，解锁后才能修改`)
         const data = await window.lz.getModDetails(details.fullPath)
         if (data?.persistInfo) setPersistInfo(data.persistInfo)
       } else {
@@ -573,44 +591,21 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     }
   }
 
-  // 把锁定值写回，游戏在跑就顺手热刷新
-  const handleRestoreLocked = async () => {
-    if (!details || lockingVars) return
-    setLockingVars(true)
-    try {
-      const res = await window.lz.restoreLockedVariables(details.fullPath)
-      if (res?.success) {
-        showPersistToast(res.liveApplied === false
-          ? `已恢复锁定参数 ${res.count} 项，游戏未刷新（${describeReloadReason(res.reloadReason)}）`
-          : `已恢复锁定参数 ${res.count} 项 (已热刷新)`)
-        const data = await window.lz.getModDetails(details.fullPath)
-        if (data?.persistInfo) setPersistInfo(data.persistInfo)
-      } else {
-        showPersistToast(`恢复失败: ${res?.error || '未知错误'}`)
-      }
-    } catch (err: any) {
-      console.error('Failed to restore locked persist variables:', err)
-      showPersistToast(`恢复失败: ${err?.message || '未知错误'}`)
-    } finally {
-      setLockingVars(false)
-    }
-  }
-
   const handleUnlockVariables = async () => {
     if (!details || lockingVars) return
     setLockingVars(true)
     try {
       const res = await window.lz.unlockModVariables(details.fullPath)
       if (res?.success) {
-        showPersistToast('已取消锁定，当前数值不受影响')
+        showPersistToast('已解锁，现在可以调整参数')
         const data = await window.lz.getModDetails(details.fullPath)
         if (data?.persistInfo) setPersistInfo(data.persistInfo)
       } else {
-        showPersistToast(`取消锁定失败: ${res?.error || '未知错误'}`)
+        showPersistToast(`解锁失败: ${res?.error || '未知错误'}`)
       }
     } catch (err: any) {
       console.error('Failed to unlock persist variables:', err)
-      showPersistToast(`取消锁定失败: ${err?.message || '未知错误'}`)
+      showPersistToast(`解锁失败: ${err?.message || '未知错误'}`)
     } finally {
       setLockingVars(false)
     }
@@ -768,6 +763,17 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
 
   // 点击触发按键
   const handleTriggerHotkey = async (h: ParsedHotkey) => {
+    if (persistInfo?.lock) {
+      const isPersistKey = persistInfo.variables.some(
+        (v) =>
+          (h.variable && v.canonicalName.toLowerCase() === h.variable.toLowerCase()) ||
+          v.name.toLowerCase() === h.name.toLowerCase()
+      )
+      if (isPersistKey) {
+        showPersistToast('需解锁后才能操作')
+        return
+      }
+    }
     setTriggeringHotkey(h.name)
     try {
       const res = await window.lz.triggerHotkey(h.keys)
@@ -2167,22 +2173,15 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                   variant="secondary"
                   size="sm"
                   onClick={handleResetVariables}
-                  disabled={resettingVars}
+                  disabled={resettingVars || Boolean(persistInfo.lock)}
                   icon={<RotateCcw className={`w-3.5 h-3.5 text-primary ${resettingVars ? 'animate-spin' : ''}`} />}
-                  title="只把调过的持久化数值拨回默认值，不改动任何 ini 文件（比重置 ini 轻量）"
+                  title={persistInfo.lock ? '需解锁后才能操作' : '只把调过的持久化数值拨回默认值，不改动任何 ini 文件（比重置 ini 轻量）'}
                 >
                   重置默认值
                 </Button>
               )}
             </div>
           </div>
-
-          {persistToast && (
-            <div className="p-3 rounded-control bg-primary/10 border border-primary/25 text-xs text-primary flex items-center space-x-2 animate-in fade-in duration-fast shadow-xs">
-              <Zap className="w-4 h-4 text-primary shrink-0 fill-current" />
-              <span className="font-semibold">{persistToast}</span>
-            </div>
-          )}
 
           {/* 子块 A: 实时外观参数调控 (Persist Bridge Matrix) */}
           {persistInfo && persistInfo.hasPersist && persistInfo.variables.length > 0 && (
@@ -2196,44 +2195,16 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                 {/* 锁定参数：缓存会被容量淘汰或一键清空，锁定值写进 mod.json 才长期不丢 */}
                 <div className="flex flex-wrap items-center gap-2">
                   {persistInfo.lock ? (
-                    <>
-                      <span className="text-[10.5px] text-text-muted flex items-center gap-1">
-                        <Lock className="w-3 h-3 text-primary" />
-                        {/* 按实际匹配到的变量计数：Mod 改名/换角色后 namespace 全变，快照还在但已全部失配 */}
-                        {persistInfo.variables.some((v) => v.lockedValue !== undefined)
-                          ? `已锁定 ${persistInfo.variables.filter((v) => v.lockedValue !== undefined).length} 项${persistInfo.lock.lockedAt ? ` · ${formatDateTime(persistInfo.lock.lockedAt)}` : ''}`
-                          : '锁定已失效（变量已变化），请重新锁定'}
-                      </span>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={handleRestoreLocked}
-                        disabled={lockingVars}
-                        icon={<RotateCcw className={`w-3.5 h-3.5 ${lockingVars ? 'animate-spin' : ''}`} />}
-                        title="把锁定时的参数写回游戏配置，切预设或换角色后可一键还原"
-                      >
-                        恢复锁定参数
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={handleLockVariables}
-                        disabled={lockingVars}
-                        icon={<Lock className="w-3.5 h-3.5 text-primary" />}
-                        title="用当前界面上的数值覆盖锁定快照"
-                      >
-                        重新锁定
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleUnlockVariables}
-                        disabled={lockingVars}
-                        title="只删除锁定快照，当前游戏内的数值不受影响"
-                      >
-                        取消锁定
-                      </Button>
-                    </>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleUnlockVariables}
+                      disabled={lockingVars}
+                      icon={<LockOpen className={`w-3.5 h-3.5 text-primary ${lockingVars ? 'animate-spin' : ''}`} />}
+                      title="解锁（不修改当前数值）"
+                    >
+                      解锁
+                    </Button>
                   ) : (
                     <Button
                       variant="secondary"
@@ -2241,14 +2212,18 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                       onClick={handleLockVariables}
                       disabled={lockingVars}
                       icon={<Lock className="w-3.5 h-3.5 text-primary" />}
-                      title="把当前这套参数存进 Mod 自己的 mod.json，不受缓存上限淘汰，也不会被「清空状态缓存」删掉"
+                      title="锁定当前参数"
                     >
                       锁定当前参数
                     </Button>
                   )}
                 </div>
               </div>
-              <Card className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="relative">
+              {/* inert 只包内容、不能包遮罩按钮：否则遮罩自己也收不到点击。
+                  它同时从 Tab 顺序剔除内部控件，pointer-events-none 只挡鼠标挡不住键盘焦点 */}
+              <div inert={Boolean(persistInfo.lock)}>
+              <Card className={`p-5 grid grid-cols-1 md:grid-cols-2 gap-4 ${persistInfo.lock ? 'pointer-events-none select-none opacity-50' : ''}`}>
                 {persistInfo.variables.map((v) => {
                   const varKey = `${v.namespace || ''}\\${v.name}`
                   const isUpdating = updatingVar === varKey || updatingVar === v.name
@@ -2296,14 +2271,6 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                           <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-md bg-surface text-primary border border-border shadow-xs">
                             {v.currentValue}
                           </span>
-                          {v.lockedValue !== undefined && v.lockedValue !== v.currentValue && (
-                            <span
-                              className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-border text-text-muted"
-                              title="锁定快照里记的值；点上方「恢复锁定参数」可写回"
-                            >
-                              锁定 {v.lockedValue}
-                            </span>
-                          )}
                         </div>
                       </div>
 
@@ -2323,6 +2290,21 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                   )
                 })}
               </Card>
+              </div>
+              {persistInfo.lock && (
+                <button
+                  type="button"
+                  onClick={() => showPersistToast('需解锁后才能操作')}
+                  title="需解锁后才能操作"
+                  className="absolute inset-0 rounded-card bg-surface/75 backdrop-blur-[1px] border border-primary/20 cursor-not-allowed flex flex-col items-center justify-center gap-2 hover:bg-primary/[0.06] transition-colors"
+                >
+                  <span className="flex items-center justify-center w-9 h-9 rounded-full bg-primary/10 text-primary">
+                    <Lock className="w-4 h-4" />
+                  </span>
+                  <span className="text-xs font-semibold text-text">需解锁后才能操作</span>
+                </button>
+              )}
+              </div>
             </div>
           )}
 

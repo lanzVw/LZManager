@@ -354,8 +354,6 @@ export interface ModPersistVariable {
   iniFile: string
   alias?: string
   valueLabels?: Record<string, string>
-  /** 手动锁定快照里的值；未锁定或该变量不在快照里为 undefined */
-  lockedValue?: string
 }
 
 /**

@@ -30,7 +30,9 @@ import {
   FolderInput,
   LayoutGrid,
   List,
-  Keyboard
+  Keyboard,
+  Lock,
+  LockOpen
 } from 'lucide-react'
 import { useTheme } from '../contexts/ThemeContext'
 import { CloudProvider } from '../contexts/CloudContext'
@@ -196,8 +198,12 @@ export const OverlayApp: React.FC = () => {
   const [charSearchQuery, setCharSearchQuery] = useState<string>('')
   const [activeDetailMod, setActiveDetailMod] = useState<any | null>(null)
   const [activeModDetails, setActiveModDetails] = useState<ModDetailedInfo | null>(null)
+  // 事件订阅回调里只按路径比对，用 ref 读最新值，避免每次详情对象变化就重订阅
+  const activeModDetailsRef = useRef<ModDetailedInfo | null>(null)
+  activeModDetailsRef.current = activeModDetails
   const [parsedHotkeys, setParsedHotkeys] = useState<ParsedHotkey[]>([])
   const [preparingPersistHotkeys, setPreparingPersistHotkeys] = useState<boolean>(false)
+  const [lockingPersistVars, setLockingPersistVars] = useState<boolean>(false)
   const [showMoveModal, setShowMoveModal] = useState<boolean>(false)
   const [pinnedMods, setPinnedMods] = useState<Record<string, boolean>>(readModPins)
   useEffect(() => {
@@ -493,6 +499,26 @@ export const OverlayApp: React.FC = () => {
       unsubConfig?.()
     }
   }, [loadData, refreshPresets, selectCharacter])
+
+  // 主窗详情页里锁定/解锁后，悬浮窗抽屉若正打开同一个 Mod 就跟着刷新
+  useEffect(() => {
+    const unsubscribe = window.flairx?.onPersistLockChanged?.((payload) => {
+      const current = activeModDetailsRef.current
+      if (!current || !payload?.modPath) return
+      if (payload.modPath.replace(/\\/g, '/').toLowerCase() !== current.fullPath.replace(/\\/g, '/').toLowerCase()) return
+      const targetPath = current.fullPath
+      void (async () => {
+        try {
+          const data = await window.flairx.getModDetails(targetPath)
+          if (!data?.persistInfo) return
+          setActiveModDetails((prev) =>
+            prev && prev.fullPath === targetPath ? { ...prev, persistInfo: data.persistInfo } : prev
+          )
+        } catch (_) {}
+      })()
+    })
+    return () => { unsubscribe?.() }
+  }, [])
 
   // 智能三梯队角色排序：已启用(enabledCount > 0) -> 已安装(total > 0) -> 空角色(total === 0)，同梯队按拼音 A-Z 排序
   const sortedCharacters = useMemo(() => {
@@ -1207,6 +1233,10 @@ export const OverlayApp: React.FC = () => {
   // 调节 Persist Bridge 参数
   const handleUpdatePersistVar = async (v: ModPersistVariable, targetVal?: string) => {
     if (!activeModDetails) return
+    if (activeModDetails.persistInfo?.lock) {
+      showToast('需解锁后才能操作')
+      return
+    }
     lastSelfDispatchTime.current = Date.now()
     const allowed = v.allowedValues && v.allowedValues.length > 0 ? v.allowedValues : []
     let nextVal = targetVal
@@ -1285,8 +1315,64 @@ export const OverlayApp: React.FC = () => {
     }
   }
 
+  // 锁定参数：把当前这套值写进 mod.json 的 persistLock，与主界面详情页共用同一存储
+  const refreshActiveModPersistInfo = async (expectedPath: string) => {
+    try {
+      const data = await window.lz.getModDetails(expectedPath)
+      if (!data?.persistInfo) return
+      setActiveModDetails((prev) =>
+        prev && prev.fullPath === expectedPath ? { ...prev, persistInfo: data.persistInfo } : prev
+      )
+    } catch (_) {}
+  }
+
+  const handleLockPersistVars = async () => {
+    if (!activeModDetails || lockingPersistVars) return
+    setLockingPersistVars(true)
+    try {
+      const res = await window.lz.lockModVariables(activeModDetails.fullPath)
+      if (res?.success) {
+        showToast(`已锁定 ${res.count} 项参数，解锁后才能修改`)
+        await refreshActiveModPersistInfo(activeModDetails.fullPath)
+      } else {
+        showToast(`锁定失败: ${res?.error || '未知错误'}`)
+      }
+    } catch {
+      showToast('锁定参数失败')
+    } finally {
+      setLockingPersistVars(false)
+    }
+  }
+
+  const handleUnlockPersistVars = async () => {
+    if (!activeModDetails || lockingPersistVars) return
+    setLockingPersistVars(true)
+    try {
+      const res = await window.lz.unlockModVariables(activeModDetails.fullPath)
+      if (res?.success) {
+        showToast('已解锁，现在可以调整参数')
+        await refreshActiveModPersistInfo(activeModDetails.fullPath)
+      } else {
+        showToast(`解锁失败: ${res?.error || '未知错误'}`)
+      }
+    } catch {
+      showToast('解锁失败')
+    } finally {
+      setLockingPersistVars(false)
+    }
+  }
+
   // 点击快捷键卡片向游戏窗口触发对应按键
   const handleTriggerHotkey = async (h: ParsedHotkey) => {
+    const lock = activeModDetails?.persistInfo?.lock
+    if (lock && activeModDetails?.persistInfo?.variables.some(
+      (v) =>
+        (h.variable && v.canonicalName.toLowerCase() === h.variable.toLowerCase()) ||
+        v.name.toLowerCase() === h.name.toLowerCase()
+    )) {
+      showToast('需解锁后才能操作')
+      return
+    }
     if (h.keys.some((k) => k.includes('🎮'))) {
       showToast('手柄按键请直接使用游戏手柄操作')
       return
@@ -2342,44 +2428,90 @@ export const OverlayApp: React.FC = () => {
               {/* 🎛️ Persist Bridge 服装/部件调控 (如果有) */}
               {activeModDetails?.persistInfo?.hasPersist && (
                 <div className="space-y-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.07]">
-                  <div className="flex items-center space-x-1.5 text-xs font-semibold text-text">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-primary align-neg-125" />
-                    <span>服装与部件参数调节</span>
-                    {preparingPersistHotkeys && (
-                      <span className="text-[10px] font-normal text-text-muted">即时调节准备中…</span>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-semibold text-text">
+                    <div className="flex items-center space-x-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-primary align-neg-125" />
+                      <span>服装与部件参数调节</span>
+                      {preparingPersistHotkeys && (
+                        <span className="text-[10px] font-normal text-text-muted">即时调节准备中…</span>
+                      )}
+                    </div>
+
+                    {/* 锁定参数：图标按钮放标题栏，锁定后整块参数组盖一层大遮罩 */}
+                    {activeModDetails.persistInfo.lock ? (
+                      <button
+                        type="button"
+                        disabled={lockingPersistVars}
+                        onClick={handleUnlockPersistVars}
+                        title="解锁（不修改当前数值）"
+                        aria-label="解锁"
+                        className="w-7 h-7 rounded-lg bg-primary text-primary-fg shadow-cds-sm hover:opacity-90 transition-all duration-150 cursor-pointer disabled:opacity-50 flex items-center justify-center active:scale-95"
+                      >
+                        <LockOpen className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={lockingPersistVars}
+                        onClick={handleLockPersistVars}
+                        title="锁定当前参数"
+                        aria-label="锁定当前参数"
+                        className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text transition-all duration-150 cursor-pointer disabled:opacity-50 flex items-center justify-center active:scale-95"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-primary" />
+                      </button>
                     )}
                   </div>
 
-                  <div className="space-y-2">
-                    {activeModDetails.persistInfo.variables.map((v) => {
-                      return (
-                        <div
-                          key={`${v.namespace || ''}\\${v.name}`}
-                          className="p-2.5 rounded-xl bg-surface border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm flex items-center justify-between text-xs"
-                        >
-                          <div>
-                            <div className="flex items-center space-x-1.5">
-                              <span className="font-semibold text-xs text-text">
-                                {v.alias || v.name}
-                              </span>
-                              {v.alias && v.alias !== v.name && (
-                                <span className="font-mono text-[9px] text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded">
-                                  ${v.name}
+                  <div className="relative">
+                    {/* inert 把内部控件移出 Tab 顺序；遮罩按钮必须在 inert 块外才能点击 */}
+                    <div inert={Boolean(activeModDetails.persistInfo.lock)}>
+                    <div className={`space-y-2 ${activeModDetails.persistInfo.lock ? 'pointer-events-none select-none opacity-50' : ''}`}>
+                      {activeModDetails.persistInfo.variables.map((v) => {
+                        return (
+                          <div
+                            key={`${v.namespace || ''}\\${v.name}`}
+                            className="p-2.5 rounded-xl bg-surface border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm flex items-center justify-between text-xs"
+                          >
+                            <div>
+                              <div className="flex items-center space-x-1.5">
+                                <span className="font-semibold text-xs text-text">
+                                  {v.alias || v.name}
                                 </span>
-                              )}
+                                {v.alias && v.alias !== v.name && (
+                                  <span className="font-mono text-[9px] text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded">
+                                    ${v.name}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-text-muted mt-0.5 block tabular-nums-strict">当前值: {v.currentValue}</span>
                             </div>
-                            <span className="text-[10px] text-text-muted mt-0.5 block tabular-nums-strict">当前值: {v.currentValue}</span>
-                          </div>
 
-                          <PersistValueControl
-                            variable={v}
-                            compact
-                            disabled={preparingPersistHotkeys}
-                            onChange={(value) => handleUpdatePersistVar(v, value)}
-                          />
-                        </div>
-                      )
-                    })}
+                            <PersistValueControl
+                              variable={v}
+                              compact
+                              disabled={preparingPersistHotkeys}
+                              onChange={(value) => handleUpdatePersistVar(v, value)}
+                            />
+                          </div>
+                        )
+                      })}
+                    </div>
+                    </div>
+
+                    {activeModDetails.persistInfo.lock && (
+                      <button
+                        type="button"
+                        onClick={() => showToast('需解锁后才能操作')}
+                        title="需解锁后才能操作"
+                        className="absolute inset-0 rounded-xl bg-surface/75 backdrop-blur-[1px] border border-primary/20 cursor-not-allowed flex flex-col items-center justify-center gap-1.5 hover:bg-primary/[0.06] transition-colors"
+                      >
+                        <span className="flex items-center justify-center w-8 h-8 rounded-full bg-primary/10 text-primary">
+                          <Lock className="w-4 h-4" />
+                        </span>
+                        <span className="text-xs font-semibold text-text">需解锁后才能操作</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
