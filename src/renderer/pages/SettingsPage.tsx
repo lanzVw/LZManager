@@ -274,6 +274,8 @@ const UPDATE_NOTE_META = {
   dotClass: string
 }>
 
+const PERSIST_CACHE_SIZE_OPTIONS = [10, 20, 50, 100, 200]
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   activeGame,
   onSaveGameConfig,
@@ -1780,7 +1782,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
               <div>
                 <div className="text-xs font-medium text-text">
-                  <HoverHint content="设定同时保留记忆的已停用 Mod 数量上限 (默认 12 款)">
+                  <HoverHint content="设定同时保留记忆的 Mod 状态数量上限，超出后自动淘汰最久未更新的记录">
                     最大缓存 Mod 状态记忆数量
                   </HoverHint>
                 </div>
@@ -1789,10 +1791,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 value={persistBridgeCacheSize}
                 onChange={(val) => handleChangeCacheSize(val)}
                 options={[
-                  { value: 6, label: '6 款' },
-                  { value: 12, label: '12 款 (推荐)' },
-                  { value: 24, label: '24 款' },
-                  { value: 48, label: '48 款' }
+                  // 旧版本存过 6/12/24/48，保留当前值作为临时项，避免下拉框显示成空占位
+                  ...(PERSIST_CACHE_SIZE_OPTIONS.includes(persistBridgeCacheSize)
+                    ? []
+                    : [{ value: persistBridgeCacheSize, label: `${persistBridgeCacheSize} 款` }]),
+                  ...PERSIST_CACHE_SIZE_OPTIONS.map((size) => ({ value: size, label: `${size} 款` }))
                 ]}
                 size="sm"
                 className="w-36 font-medium"
