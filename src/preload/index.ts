@@ -158,6 +158,14 @@ const flairxApi = {
     ipcRenderer.invoke('persist:updateVariable', modFullPath, varName, value, targetNamespace, options),
   resetModVariables: (modFullPath: string): Promise<{ success: boolean; resetCount: number; error?: string; liveApplied?: boolean; reloadReason?: string }> =>
     ipcRenderer.invoke('persist:resetVariables', modFullPath),
+  /** 把这套参数锁进 mod.json（persistLock），不受缓存上限淘汰 */
+  lockModVariables: (modFullPath: string): Promise<{ success: boolean; count: number; error?: string }> =>
+    ipcRenderer.invoke('persist:lockVariables', modFullPath),
+  unlockModVariables: (modFullPath: string): Promise<{ success: boolean; count: number; error?: string }> =>
+    ipcRenderer.invoke('persist:unlockVariables', modFullPath),
+  /** 把锁定值写回 d3dx_user.ini 并尝试游戏内热刷新 */
+  restoreLockedVariables: (modFullPath: string): Promise<{ success: boolean; count: number; error?: string; liveApplied?: boolean; reloadReason?: string }> =>
+    ipcRenderer.invoke('persist:restoreLocked', modFullPath),
   clearPersistCache: () => ipcRenderer.invoke('persist:clearCache'),
   resetModIni: (
     params: { modFullPath?: string; characterName?: string; modName?: string } | string

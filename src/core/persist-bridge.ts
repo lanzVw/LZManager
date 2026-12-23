@@ -6,7 +6,7 @@ import { readTextAuto, writeTextWithEncoding } from './text-encoding'
 import { parseIniNamespace } from './base-mod'
 import { collectPersistValueHints, inferPersistValueOptions } from './persist-values'
 import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
-import type { ModPersistValueKind, ModPersistValueSource } from './types'
+import type { ModPersistLock, ModPersistValueKind, ModPersistValueSource } from './types'
 
 export interface ModPersistVariable {
   name: string
@@ -28,6 +28,8 @@ export interface ModPersistVariable {
   iniFile: string
   alias?: string
   valueLabels?: Record<string, string>
+  /** mod.json 里手动锁定过的值；未锁定为 undefined */
+  lockedValue?: string
 }
 
 export interface ModPersistInfo {
@@ -36,6 +38,8 @@ export interface ModPersistInfo {
   namespace: string
   stateFileName: string
   variables: ModPersistVariable[]
+  /** 用户手动锁定的参数快照（存在 mod.json，不随缓存淘汰） */
+  lock?: ModPersistLock
 }
 
 export interface PersistBridgeDescriptor {
@@ -68,6 +72,14 @@ export interface PersistVariableUpdateResult {
 export interface PersistResetResult {
   success: boolean
   resetCount: number
+  error?: string
+  liveApply?: PersistLiveApply
+}
+
+export interface PersistLockResult {
+  success: boolean
+  /** 本次写入/还原生效的变量数 */
+  count: number
   error?: string
   liveApply?: PersistLiveApply
 }
@@ -618,15 +630,170 @@ export class PersistBridgeManager {
 
     const vAliases = modMeta.variableAliases || {}
     const vLabels = modMeta.valueLabels || {}
+    const lock = this.readLockFromMeta(modMeta)
+    if (lock) result.lock = lock
 
     for (const v of result.variables) {
       v.alias = vAliases[v.name] || vAliases[v.canonicalName] || translateTerm(v.name)
       if (vLabels[v.name] || vLabels[v.canonicalName]) {
         v.valueLabels = vLabels[v.name] || vLabels[v.canonicalName]
       }
+      if (lock) {
+        const locked = lock.values[this.lockValueKey(v.namespace, v.name)]
+        if (locked !== undefined) v.lockedValue = locked
+      }
     }
 
     return result
+  }
+
+  /** 锁定值以 namespace + 变量名为键：同名变量可能分布在多个 ini/namespace */
+  private lockValueKey(namespace: string, name: string): string {
+    return `${this.normalizeLockNamespace(namespace)}\\${String(name || '').toLowerCase()}`
+  }
+
+  /** 键归一必须读写两侧一致：手改 mod.json 可能写成 / 分隔或带首尾反斜杠 */
+  private normalizeLockNamespace(namespace: string): string {
+    return String(namespace || '')
+      .replace(/[\\/]+/g, '\\')
+      .replace(/^\\+|\\+$/g, '')
+      .toLowerCase()
+  }
+
+  private readLockFromMeta(meta: any): ModPersistLock | undefined {
+    const raw = meta?.persistLock
+    if (!raw || typeof raw !== 'object' || !raw.values || typeof raw.values !== 'object') return undefined
+    const values: Record<string, string> = {}
+    for (const [key, value] of Object.entries(raw.values)) {
+      if (typeof value !== 'string' || !value.trim()) continue
+      // 先把整个键压成单反斜杠并去掉首尾分隔符再切分：用归一后字符串的索引去切原始键，
+      // 遇到 // 或 \\ 这种连续分隔符会切错位置；尾随分隔符则会被误当成空变量名
+      const unified = String(key).replace(/[\\/]+/g, '\\').replace(/^\\+|\\+$/g, '')
+      const cut = unified.lastIndexOf('\\')
+      const normalized = cut >= 0
+        ? `${this.normalizeLockNamespace(unified.slice(0, cut))}\\${unified.slice(cut + 1).toLowerCase()}`
+        : this.normalizeLockNamespace(unified)
+      values[normalized] = value.trim()
+    }
+    if (Object.keys(values).length === 0) return undefined
+    return {
+      lockedAt: typeof raw.lockedAt === 'string' ? raw.lockedAt : '',
+      values
+    }
+  }
+
+  /**
+   * 锁定当前参数：把这批变量的当前值写进 Mod 目录的 mod.json。
+   * 为什么不复用 qaqm 缓存：缓存会被上限淘汰、会被「清空状态缓存」一键删掉，
+   * 而用户要的是「一套固定参数长期不丢」，只能落在 Mod 自己身上。
+   */
+  public lockModVariables(
+    envRoot: string,
+    modsRoot: string,
+    modFullPath: string
+  ): PersistLockResult {
+    try {
+      if (!envRoot || !modsRoot || !modFullPath) {
+        return { success: false, count: 0, error: '游戏运行环境或 Mod 路径无效' }
+      }
+      const info = this.getModPersistInfo(modFullPath, modsRoot, envRoot)
+      const supported = info.variables.filter((v) => v.supported)
+      if (supported.length === 0) return { success: false, count: 0, error: '此 Mod 没有可锁定的持久化变量' }
+
+      const values: Record<string, string> = {}
+      for (const v of supported) values[this.lockValueKey(v.namespace, v.name)] = v.currentValue
+      const lock: ModPersistLock = { lockedAt: new Date().toISOString(), values }
+
+      const metaPath = path.join(modFullPath, 'mod.json')
+      let meta: any = {}
+      try {
+        if (fs.existsSync(metaPath)) meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {}
+      } catch (_) {
+        return { success: false, count: 0, error: 'mod.json 已损坏，无法写入锁定参数' }
+      }
+      meta.persistLock = lock
+      meta.updatedAt = new Date().toISOString()
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+
+      return { success: true, count: supported.length }
+    } catch (err: any) {
+      return { success: false, count: 0, error: err.message }
+    }
+  }
+
+  /** 取消锁定：只删 mod.json 里的快照，不动当前数值 */
+  public unlockModVariables(modFullPath: string): PersistLockResult {
+    try {
+      if (!modFullPath) return { success: false, count: 0, error: 'Mod 路径无效' }
+      // 本方法不接触 envRoot，路径安全完全依赖调用方已过 resolveInsideModRoot
+      const metaPath = path.join(modFullPath, 'mod.json')
+      if (!fs.existsSync(metaPath)) return { success: true, count: 0 }
+      let meta: any = {}
+      try {
+        meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {}
+      } catch (_) {
+        return { success: false, count: 0, error: 'mod.json 已损坏，无法取消锁定' }
+      }
+      const count = Object.keys(this.readLockFromMeta(meta)?.values || {}).length
+      delete meta.persistLock
+      meta.updatedAt = new Date().toISOString()
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+      return { success: true, count }
+    } catch (err: any) {
+      return { success: false, count: 0, error: err.message }
+    }
+  }
+
+  /**
+   * 把锁定值写回 d3dx_user.ini 与 state 缓存，并返回 liveApply 供游戏内热刷新。
+   * 只覆盖快照里存在的变量；快照里已删除的变量保持当前值。
+   */
+  public restoreLockedVariables(
+    envRoot: string,
+    modsRoot: string,
+    modFullPath: string
+  ): PersistLockResult {
+    try {
+      if (!envRoot || !modsRoot || !modFullPath) {
+        return { success: false, count: 0, error: '游戏运行环境或 Mod 路径无效' }
+      }
+      const info = this.getModPersistInfo(modFullPath, modsRoot, envRoot)
+      const lock = info.lock
+      if (!lock) return { success: false, count: 0, error: '此 Mod 尚未锁定参数' }
+
+      const d3dxUserPath = path.join(envRoot, 'd3dx_user.ini')
+      const { prefixLines, constantsMap, suffixLines } = fs.existsSync(d3dxUserPath)
+        ? this.readD3dxUserConstants(d3dxUserPath)
+        : { prefixLines: [], constantsMap: new Map(), suffixLines: [] }
+
+      const applied: Array<{ namespace: string; name: string; value: string }> = []
+      const nextVariables = info.variables.map((v) => {
+        if (!v.supported) return v
+        const locked = lock.values[this.lockValueKey(v.namespace, v.name)]
+        if (locked === undefined) return v
+        // 与 updateModVariable 用同一套拒绝字符：快照可能来自手改或旧版 mod.json，
+        // 不能因为「值来自我们自己的文件」就放宽对 d3dx_user.ini 的注入面
+        if (/[\r\n;#[\]=\\]/.test(locked)) return v
+        this.setD3dxUserConstant(constantsMap, `$\\${v.namespace}\\${v.name}`, locked)
+        applied.push({ namespace: v.namespace, name: v.name, value: locked })
+        return { ...v, currentValue: locked }
+      })
+      if (applied.length === 0) {
+        return { success: false, count: 0, error: '锁定值与该 Mod 当前变量不匹配，请重新锁定' }
+      }
+
+      this.writeD3dxUserConstants(d3dxUserPath, constantsMap, prefixLines, suffixLines)
+      // d3dx_user.ini 已经落盘，state 缓存写失败不能让整体报失败——用户会以为没恢复，
+      // 而实际下次启动游戏读的就是新值。缓存只是兜底，允许降级。
+      try {
+        this.writeBridgeStateFiles(envRoot, nextVariables, { modsRoot, modFullPath })
+      } catch (stateErr) {
+        console.warn('[persist-bridge] 恢复锁定参数后写 state 缓存失败（d3dx_user.ini 已更新）:', stateErr)
+      }
+      return { success: true, count: applied.length, liveApply: this.buildLiveApply(applied) }
+    } catch (err: any) {
+      return { success: false, count: 0, error: err.message }
+    }
   }
 
   private getBridgeHash(namespace: string): string | null {

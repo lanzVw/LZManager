@@ -551,3 +551,140 @@ describe('PersistBridgeManager bracket folder names', () => {
     expect(manager.getModPersistInfo(f.mod, f.mods, f.root).variables[0].supported).toBe(false)
   })
 })
+
+describe('PersistBridgeManager locked parameter snapshot', () => {
+  const NS = 'Outfit\\Main'
+
+  function lockFixture() {
+    const f = fixture('main.ini', `namespace = ${NS}\n\n[Constants]\nglobal persist $hair = 1\nglobal persist $body = 0\n`)
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), `[Constants]\n$\\${NS}\\hair = 2\n$\\${NS}\\body = 1\n`, 'utf8')
+    return f
+  }
+
+  it('writes the snapshot into mod.json so it survives cache clearing', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+
+    expect(manager.lockModVariables(f.root, f.mods, f.mod).count).toBe(2)
+    const meta = JSON.parse(fs.readFileSync(path.join(f.mod, 'mod.json'), 'utf8'))
+    expect(meta.persistLock.values[`${NS}\\hair`.toLowerCase()]).toBe('2')
+    expect(meta.persistLock.values[`${NS}\\body`.toLowerCase()]).toBe('1')
+
+    // 缓存被清空后锁定值仍在（两者是彼此独立的存储）
+    manager.clearCache(f.root)
+    expect(manager.getModPersistInfo(f.mod, f.mods, f.root).lock?.values[`${NS}\\hair`.toLowerCase()]).toBe('2')
+  })
+
+  it('exposes lockedValue per variable and restores it into d3dx_user.ini', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    manager.lockModVariables(f.root, f.mods, f.mod)
+
+    // 模拟用户在游戏里用作者热键改了值，d3dx_user 已经不是锁定时的样子
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), `[Constants]\n$\\${NS}\\hair = 5\n$\\${NS}\\body = 0\n`, 'utf8')
+    const drifted = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    expect(drifted.variables.find((v) => v.name === 'hair')?.currentValue).toBe('5')
+    expect(drifted.variables.find((v) => v.name === 'hair')?.lockedValue).toBe('2')
+
+    const res = manager.restoreLockedVariables(f.root, f.mods, f.mod)
+    expect(res.success).toBe(true)
+    expect(res.count).toBe(2)
+    const user = fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')
+    expect(user).toContain(`$\\${NS}\\hair = 2`)
+    expect(user).toContain(`$\\${NS}\\body = 1`)
+    expect(res.liveApply?.groups[0].assignments).toEqual(
+      expect.arrayContaining([{ name: 'hair', value: '2' }, { name: 'body', value: '1' }])
+    )
+  })
+
+  it('unlock removes only the snapshot and keeps current values', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    manager.lockModVariables(f.root, f.mods, f.mod)
+    expect(manager.unlockModVariables(f.mod).success).toBe(true)
+
+    const meta = JSON.parse(fs.readFileSync(path.join(f.mod, 'mod.json'), 'utf8'))
+    expect(meta.persistLock).toBeUndefined()
+    expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain(`$\\${NS}\\hair = 2`)
+    expect(manager.restoreLockedVariables(f.root, f.mods, f.mod).success).toBe(false)
+  })
+
+  it('matches hand-edited keys written with forward slashes or extra backslashes', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    // 手改 mod.json 时常见的写法：正斜杠、带首尾反斜杠、连续分隔符
+    fs.writeFileSync(
+      path.join(f.mod, 'mod.json'),
+      JSON.stringify({
+        persistLock: {
+          lockedAt: '2026-01-01T00:00:00.000Z',
+          values: { '\\outfit/main\\hair': '2', 'outfit//main\\\\body': '1' }
+        }
+      }),
+      'utf8'
+    )
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    expect(info.variables.find((v) => v.name === 'hair')?.lockedValue).toBe('2')
+    expect(info.variables.find((v) => v.name === 'body')?.lockedValue).toBe('1')
+    expect(manager.restoreLockedVariables(f.root, f.mods, f.mod).count).toBe(2)
+
+    // 尾随分隔符：不剥离会被切出空变量名，导致匹配失败
+    fs.writeFileSync(
+      path.join(f.mod, 'mod.json'),
+      JSON.stringify({ persistLock: { lockedAt: '', values: { 'outfit/main/hair/': '2' } } }),
+      'utf8'
+    )
+    expect(manager.getModPersistInfo(f.mod, f.mods, f.root).variables.find((v) => v.name === 'hair')?.lockedValue).toBe('2')
+  })
+
+  it('rejects lock/unlock when mod.json is corrupted instead of overwriting it', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    fs.writeFileSync(path.join(f.mod, 'mod.json'), '{ broken json', 'utf8')
+
+    expect(manager.lockModVariables(f.root, f.mods, f.mod).success).toBe(false)
+    expect(manager.unlockModVariables(f.mod).success).toBe(false)
+    expect(fs.readFileSync(path.join(f.mod, 'mod.json'), 'utf8')).toBe('{ broken json')
+  })
+
+  it('fails restore with a clear error after the mod is renamed (namespace drift)', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    manager.lockModVariables(f.root, f.mods, f.mod)
+
+    // 改名后隐式 namespace 变化；显式 namespace 的场景由 lockValueKey 归一处理
+    const renamed = path.join(f.mods, 'Character', 'SkinRenamed')
+    fs.renameSync(f.mod, renamed)
+    const info = manager.getModPersistInfo(renamed, f.mods, f.root)
+    // 显式 namespace 不随目录变化，锁定仍然有效
+    expect(info.variables.every((v) => v.lockedValue !== undefined)).toBe(true)
+
+    // 换成按 ini 路径推导 namespace 的 Mod，才会真正失配
+    fs.writeFileSync(
+      path.join(renamed, 'main.ini'),
+      '[Constants]\nglobal persist $hair = 1\nglobal persist $body = 0\n',
+      'utf8'
+    )
+    const drifted = manager.restoreLockedVariables(f.root, f.mods, renamed)
+    expect(drifted.success).toBe(false)
+    expect(drifted.error).toContain('重新锁定')
+  })
+
+  it('skips locked values containing ini-breaking characters', () => {
+    const f = lockFixture()
+    const manager = new PersistBridgeManager()
+    fs.writeFileSync(
+      path.join(f.mod, 'mod.json'),
+      JSON.stringify({
+        persistLock: { lockedAt: '', values: { [`${NS}\\hair`.toLowerCase()]: '2=3', [`${NS}\\body`.toLowerCase()]: '1' } }
+      }),
+      'utf8'
+    )
+    const res = manager.restoreLockedVariables(f.root, f.mods, f.mod)
+    expect(res.success).toBe(true)
+    expect(res.count).toBe(1)
+    const user = fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')
+    expect(user).not.toContain('2=3')
+    expect(user).toContain(`$\\${NS}\\body = 1`)
+  })
+})

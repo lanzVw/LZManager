@@ -517,6 +517,14 @@ describe('CloudArchiveService 归档 / 秒归档 / 二次归档（T15）', () =>
       }
     })
     writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    // 锁定快照里混入一条含 = 的非法值，验证清单侧会过滤而不是原样带走
+    const lockModJsonPath = path.join(h.roots.zzz, '角色A', 'ModA', 'mod.json')
+    const lockSeededMeta = readJson(lockModJsonPath)
+    lockSeededMeta.persistLock = {
+      lockedAt: '2026-01-02T00:00:00.000Z',
+      values: { 'Outfit\\Main\\hair': '2', 'Outfit\\Main\\body': '1=2' }
+    }
+    fs.writeFileSync(lockModJsonPath, JSON.stringify(lockSeededMeta, null, 2), 'utf8')
 
     const result = await archive(h.service)
 
@@ -545,6 +553,9 @@ describe('CloudArchiveService 归档 / 秒归档 / 二次归档（T15）', () =>
     expect(entry.metaSnapshot.name).toBe('测试Mod')
     expect(entry.metaSnapshot.baseMod).toBe(true)
     expect(entry.metaSnapshot.coverFileName).toBe('cover.png')
+    // 锁定快照要跟着清单走，同时过滤掉会破坏 ini 解析的值
+    expect(entry.metaSnapshot.persistLock?.values['outfit\\main\\hair']).toBe('2')
+    expect(entry.metaSnapshot.persistLock?.values['outfit\\main\\body']).toBeUndefined()
     expect(h.webdav.blobs.has(`zzz/blobs/${entry.archiveId}.7z`)).toBe(true)
 
     const walDir = path.join(tmpRoot, 'appdata', 'LZ Manager', 'cloud-wal')
@@ -794,7 +805,9 @@ describe('CloudArchiveService 换机重建（T17）', () => {
         metaSnapshot: {
           name: '骨架名', originalName: '原名', baseMod: true,
           modBroken: true, brokenReason: '坏了', brokenDate: '2026-02-01',
-          tags: ['t1'], coverFileName: 'images/cover.png'
+          tags: ['t1'], coverFileName: 'images/cover.png',
+          // 远端清单是不可信输入：合法键保留，非法值被清洗掉
+          persistLock: { lockedAt: '2026-01-01', values: { 'Outfit\\Main\\hair': '3', 'Outfit\\Main\\body': 'x;y' } }
         }
       }),
       makeEntry('zzz', {
@@ -842,6 +855,8 @@ describe('CloudArchiveService 换机重建（T17）', () => {
     expect(skelMeta.brokenReason).toBe('坏了')
     expect(skelMeta.cloudArchive.status).toBe('archived')
     expect(skelMeta.coverImage).toBe('images/cover.png')
+    // 骨架要能带上锁定值，否则跨设备恢复后「固定参数」就丢了
+    expect(skelMeta.persistLock.values).toEqual({ 'outfit\\main\\hair': '3' })
     const skelTags = readJson(path.join(skelDir, 'tags.json'))
     expect(skelTags.qaqm.modBroken).toBe(true)
     expect(skelTags.lz.modBroken).toBe(true)

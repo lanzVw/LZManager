@@ -143,6 +143,7 @@ npm start
 - **Persist Bridge 依赖 envRoot**（Mod 目录的上级 XXMI 运行时目录）；`persistBridgeEnabled` 为 false 或 envRoot 为空时全部持久化逻辑静默跳过
 - **state 缓存的 mtime 就是「最近使用时间」**：`pruneCache` 按 mtime 淘汰，所以 `writeBridgeStateFiles` 必须在每次切换/改值后 `utimesSync` 刷新（内容没变也要刷），否则刚用过的 Mod 会被先清掉；`syncAllActiveMods` 批量自愈时传 `touch: false` 跳过刷新，避免一次启用把所有 state 的 mtime 抹平
 - **state 文件带 `; qaqm-src: <canonical 相对路径>` 标记**：`pruneCache(envRoot, size, modsRoot)` 靠它清理源 Mod 已删除/改名的孤儿 state。没有该标记的是旧版文件，无从判断归属，只能保守保留；新增写 state 的地方必须传 `source`，否则新文件同样无法被回收
+- **手动锁定参数是另一套存储**：`persistLock` 写在 Mod 目录的 `mod.json`，键为 `namespace\变量名`，只由 `persist:lockVariables` / `persist:restoreLocked` / `persist:unlockVariables` 读写。不要把它挪进 `qaqm\cache`——缓存会被容量淘汰、会被「清空状态缓存」一键删掉，而锁定值必须跟 Mod 目录走。市场更新重装 mod.json 时靠 `gamebanana-service.ts` 的 `MOD_META_USER_KEYS` 保留它，新增用户字段也要加进那个名单。它属于用户元数据，lock/unlock 写完后必须像 `saveModMetadata` 一样 `markCloudMetaDirtyIfTracked`，否则云端清单同步不到；同时它也在 `CloudManifestMetaSnapshot` 里，归档骨架与跨设备重建靠它还原锁定值，读写两侧都要过 `sanitizePersistLock`
 - `buffer` 必须在 `vite.config.main.ts` 的 `external` 中：`iconv-lite` → `safer-buffer` 会 `require('buffer')`，不 external 会生成坏 shim 导致启动崩溃
 - Overlay 与主界面共用同一个 renderer bundle，靠 URL 含 `overlay` 分流（`main.tsx`）；主窗和 overlay 各有一份 React 树，状态不共享，只能靠 IPC 事件同步
 - 角色名以国服官方名为准，任何来源（GameBanana 分类、压缩包名、标题）的角色名都要经 `normalizeCharacterName` 归一，禁止直接落盘成目录名

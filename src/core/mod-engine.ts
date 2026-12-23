@@ -437,6 +437,39 @@ export class ModEngine {
     return restorePersistBakFiles(safeDir)
   }
 
+  /**
+   * 手动锁定 / 恢复 / 取消锁定参数快照。
+   * 快照写在 Mod 自己的 mod.json（persistLock），不参与 qaqm 缓存的容量淘汰。
+   */
+  public lockPersistVariables(modDir: string) {
+    const safeDir = this.resolveInsideModRoot(modDir)
+    if (!this.persistBridgeManager || !this.envRoot || !safeDir) {
+      return { success: false, count: 0, error: 'Persist Bridge 未启用或 Mod 路径无效' }
+    }
+    const result = this.persistBridgeManager.lockModVariables(this.envRoot, this.modFolderPath, safeDir)
+    // 锁定值写在 mod.json，属于用户元数据；不标脏的话云端清单会一直同步不到这次改动
+    if (result.success) this.markCloudMetaDirtyIfTracked(safeDir)
+    return result
+  }
+
+  public restorePersistLock(modDir: string) {
+    const safeDir = this.resolveInsideModRoot(modDir)
+    if (!this.persistBridgeManager || !this.envRoot || !safeDir) {
+      return { success: false, count: 0, error: 'Persist Bridge 未启用或 Mod 路径无效' }
+    }
+    return this.persistBridgeManager.restoreLockedVariables(this.envRoot, this.modFolderPath, safeDir)
+  }
+
+  public unlockPersistVariables(modDir: string) {
+    const safeDir = this.resolveInsideModRoot(modDir)
+    if (!this.persistBridgeManager || !safeDir) {
+      return { success: false, count: 0, error: 'Persist Bridge 未启用或 Mod 路径无效' }
+    }
+    const result = this.persistBridgeManager.unlockModVariables(safeDir)
+    if (result.success) this.markCloudMetaDirtyIfTracked(safeDir)
+    return result
+  }
+
   /** 让出事件循环，避免大库扫描期间 IPC/窗口消息全部冻结 */
   private yieldToLoop(): Promise<void> {
     return new Promise((resolve) => setImmediate(resolve))

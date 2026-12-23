@@ -354,6 +354,19 @@ export interface ModPersistVariable {
   iniFile: string
   alias?: string
   valueLabels?: Record<string, string>
+  /** 手动锁定快照里的值；未锁定或该变量不在快照里为 undefined */
+  lockedValue?: string
+}
+
+/**
+ * 用户手动锁定的参数快照（存在 Mod 目录的 mod.json）。
+ * 与 qaqm 缓存区分开：缓存会被上限淘汰、会被「清空状态缓存」删掉，
+ * 而这份快照跟着 Mod 目录走，只有用户点「锁定/恢复」才会被读写。
+ */
+export interface ModPersistLock {
+  lockedAt: string
+  /** key 为 `${namespace}\\${name}` 的小写形式 */
+  values: Record<string, string>
 }
 
 export interface ModPersistInfo {
@@ -362,6 +375,7 @@ export interface ModPersistInfo {
   namespace: string
   stateFileName: string
   variables: ModPersistVariable[]
+  lock?: ModPersistLock
 }
 
 export interface PersistHotkeyPrepareResult {
@@ -752,6 +766,8 @@ export interface CloudManifestMetaSnapshot {
   brokenDate?: string
   tags?: Array<{ id: string; name: string; color?: string } | string>
   coverFileName?: string // 经安全校验的 Mod 目录内相对路径
+  /** 手动锁定的参数快照；随清单同步，归档骨架才能在别的设备上重建出同一套锁定值 */
+  persistLock?: ModPersistLock
 }
 
 export interface CloudManifestEntry {

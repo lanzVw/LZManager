@@ -43,7 +43,8 @@ import {
   Cloud,
   CloudOff,
   CloudUpload,
-  CloudDownload
+  CloudDownload,
+  Lock
 } from 'lucide-react'
 import { parseIniHotkeys, ParsedHotkey } from '../overlay/iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey, isNonKeyboardHotkey } from '../overlay/hotkeyPresentation'
@@ -120,6 +121,26 @@ const formatDateTime = (val?: string | number | Date | null): string => {
   const s = pad(d.getSeconds())
 
   return `${Y}-${M}-${D} ${h}:${m}:${s}`
+}
+
+/** 实时刷新失败原因的人类可读文案；后端 reloadReason 是枚举，直接塞给用户看不懂 */
+const describeReloadReason = (reason?: string): string => {
+  switch (reason) {
+    case 'game_not_running':
+      return '游戏未启动'
+    case 'echo_suppressed':
+      return '操作过于频繁'
+    case 'no_game':
+      return '未配置游戏'
+    case 'live_apply_unsupported':
+      return '当前值不支持实时注入'
+    case 'live_apply_failed':
+      return '参数注入文件生成失败'
+    case 'live_apply_persist_failed':
+      return '参数持久化写入失败'
+    default:
+      return reason || '请手动按 F10'
+  }
 }
 
 // 热键元数据合并（persistInfo 有/无两分支此前各写一份约 40 行近似逻辑，现统一入口）
@@ -228,6 +249,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [persistInfo, setPersistInfo] = useState<ModPersistInfo | null>(null)
   const [updatingVar, setUpdatingVar] = useState<string | null>(null)
   const [resettingVars, setResettingVars] = useState<boolean>(false)
+  const [lockingVars, setLockingVars] = useState<boolean>(false)
   const [persistToast, setPersistToast] = useState<string | null>(null)
   const [editingVar, setEditingVar] = useState<ModPersistVariable | null>(null)
   const [editingAliasName, setEditingAliasName] = useState<string>('')
@@ -474,19 +496,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         { preferHotkeyBridge: false }
       )
       if (res && res.success) {
-        const reloadReasonLabel = res.reloadReason === 'game_not_running'
-          ? '游戏未启动'
-          : res.reloadReason === 'echo_suppressed'
-          ? '操作过于频繁'
-          : res.reloadReason === 'no_game'
-          ? '未配置游戏'
-          : res.reloadReason === 'live_apply_unsupported'
-          ? '当前值不支持实时注入'
-          : res.reloadReason === 'live_apply_failed'
-          ? '参数注入文件生成失败'
-          : res.reloadReason === 'live_apply_persist_failed'
-          ? '参数持久化写入失败'
-          : (res.reloadReason || '请手动按 F10')
+        const reloadReasonLabel = describeReloadReason(res.reloadReason)
         showPersistToast(res.liveApplied === false
           ? `已保存 $${v.name} = ${nextVal}，游戏未刷新（${reloadReasonLabel}）`
           : `已成功设定 $${v.name} = ${nextVal} (已热刷新)`)
@@ -525,19 +535,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     try {
       const res = await window.lz.resetModVariables(details.fullPath)
       if (res && res.success) {
-        const reloadReasonLabel = res.reloadReason === 'game_not_running'
-          ? '游戏未启动'
-          : res.reloadReason === 'echo_suppressed'
-          ? '操作过于频繁'
-          : res.reloadReason === 'no_game'
-          ? '未配置游戏'
-          : res.reloadReason === 'live_apply_unsupported'
-          ? '当前值不支持实时注入'
-          : res.reloadReason === 'live_apply_failed'
-          ? '参数注入文件生成失败'
-          : res.reloadReason === 'live_apply_persist_failed'
-          ? '参数持久化写入失败'
-          : (res.reloadReason || '请手动按 F10')
+        const reloadReasonLabel = describeReloadReason(res.reloadReason)
         showPersistToast(res.liveApplied === false
           ? `已重置此 Mod 的所有数值，游戏未刷新（${reloadReasonLabel}）`
           : '已重置此 Mod 的所有服装与开关数值为初始状态')
@@ -551,6 +549,70 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       console.error('Failed to reset variables:', err)
     } finally {
       setResettingVars(false)
+    }
+  }
+
+  // 把当前这套参数锁进 mod.json：之后缓存被淘汰、被清空都不影响它
+  const handleLockVariables = async () => {
+    if (!details || lockingVars) return
+    setLockingVars(true)
+    try {
+      const res = await window.lz.lockModVariables(details.fullPath)
+      if (res?.success) {
+        showPersistToast(`已锁定当前 ${res.count} 项参数，之后可随时一键恢复`)
+        const data = await window.lz.getModDetails(details.fullPath)
+        if (data?.persistInfo) setPersistInfo(data.persistInfo)
+      } else {
+        showPersistToast(`锁定失败: ${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      console.error('Failed to lock persist variables:', err)
+      showPersistToast(`锁定失败: ${err?.message || '未知错误'}`)
+    } finally {
+      setLockingVars(false)
+    }
+  }
+
+  // 把锁定值写回，游戏在跑就顺手热刷新
+  const handleRestoreLocked = async () => {
+    if (!details || lockingVars) return
+    setLockingVars(true)
+    try {
+      const res = await window.lz.restoreLockedVariables(details.fullPath)
+      if (res?.success) {
+        showPersistToast(res.liveApplied === false
+          ? `已恢复锁定参数 ${res.count} 项，游戏未刷新（${describeReloadReason(res.reloadReason)}）`
+          : `已恢复锁定参数 ${res.count} 项 (已热刷新)`)
+        const data = await window.lz.getModDetails(details.fullPath)
+        if (data?.persistInfo) setPersistInfo(data.persistInfo)
+      } else {
+        showPersistToast(`恢复失败: ${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      console.error('Failed to restore locked persist variables:', err)
+      showPersistToast(`恢复失败: ${err?.message || '未知错误'}`)
+    } finally {
+      setLockingVars(false)
+    }
+  }
+
+  const handleUnlockVariables = async () => {
+    if (!details || lockingVars) return
+    setLockingVars(true)
+    try {
+      const res = await window.lz.unlockModVariables(details.fullPath)
+      if (res?.success) {
+        showPersistToast('已取消锁定，当前数值不受影响')
+        const data = await window.lz.getModDetails(details.fullPath)
+        if (data?.persistInfo) setPersistInfo(data.persistInfo)
+      } else {
+        showPersistToast(`取消锁定失败: ${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      console.error('Failed to unlock persist variables:', err)
+      showPersistToast(`取消锁定失败: ${err?.message || '未知错误'}`)
+    } finally {
+      setLockingVars(false)
     }
   }
 
@@ -2125,9 +2187,66 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           {/* 子块 A: 实时外观参数调控 (Persist Bridge Matrix) */}
           {persistInfo && persistInfo.hasPersist && persistInfo.variables.length > 0 && (
             <div className="space-y-2.5">
-              <div className="text-[11px] font-bold text-text-muted flex items-center space-x-1.5 uppercase tracking-wider">
-                <SlidersHorizontal className="w-3 h-3 text-primary" />
-                <span>持久化记忆变量 (PERSIST BRIDGE)</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-bold text-text-muted flex items-center space-x-1.5 uppercase tracking-wider">
+                  <SlidersHorizontal className="w-3 h-3 text-primary" />
+                  <span>持久化记忆变量 (PERSIST BRIDGE)</span>
+                </div>
+
+                {/* 锁定参数：缓存会被容量淘汰或一键清空，锁定值写进 mod.json 才长期不丢 */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {persistInfo.lock ? (
+                    <>
+                      <span className="text-[10.5px] text-text-muted flex items-center gap-1">
+                        <Lock className="w-3 h-3 text-primary" />
+                        {/* 按实际匹配到的变量计数：Mod 改名/换角色后 namespace 全变，快照还在但已全部失配 */}
+                        {persistInfo.variables.some((v) => v.lockedValue !== undefined)
+                          ? `已锁定 ${persistInfo.variables.filter((v) => v.lockedValue !== undefined).length} 项${persistInfo.lock.lockedAt ? ` · ${formatDateTime(persistInfo.lock.lockedAt)}` : ''}`
+                          : '锁定已失效（变量已变化），请重新锁定'}
+                      </span>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={handleRestoreLocked}
+                        disabled={lockingVars}
+                        icon={<RotateCcw className={`w-3.5 h-3.5 ${lockingVars ? 'animate-spin' : ''}`} />}
+                        title="把锁定时的参数写回游戏配置，切预设或换角色后可一键还原"
+                      >
+                        恢复锁定参数
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleLockVariables}
+                        disabled={lockingVars}
+                        icon={<Lock className="w-3.5 h-3.5 text-primary" />}
+                        title="用当前界面上的数值覆盖锁定快照"
+                      >
+                        重新锁定
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleUnlockVariables}
+                        disabled={lockingVars}
+                        title="只删除锁定快照，当前游戏内的数值不受影响"
+                      >
+                        取消锁定
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleLockVariables}
+                      disabled={lockingVars}
+                      icon={<Lock className="w-3.5 h-3.5 text-primary" />}
+                      title="把当前这套参数存进 Mod 自己的 mod.json，不受缓存上限淘汰，也不会被「清空状态缓存」删掉"
+                    >
+                      锁定当前参数
+                    </Button>
+                  )}
+                </div>
               </div>
               <Card className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                 {persistInfo.variables.map((v) => {
@@ -2177,6 +2296,14 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                           <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-md bg-surface text-primary border border-border shadow-xs">
                             {v.currentValue}
                           </span>
+                          {v.lockedValue !== undefined && v.lockedValue !== v.currentValue && (
+                            <span
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-border text-text-muted"
+                              title="锁定快照里记的值；点上方「恢复锁定参数」可写回"
+                            >
+                              锁定 {v.lockedValue}
+                            </span>
+                          )}
                         </div>
                       </div>
 

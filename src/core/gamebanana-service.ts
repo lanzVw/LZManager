@@ -1917,7 +1917,10 @@ const MOD_META_USER_KEYS = [
   "appearanceSectionId",
   "modBroken",
   "brokenReason",
-  "baseMod"
+  "baseMod",
+  // 用户手动锁定的参数快照：市场更新重装 mod.json 时必须原样搬回，
+  // 否则一次更新就把「固定参数」清掉
+  "persistLock"
 ];
 
 /**

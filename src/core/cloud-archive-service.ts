@@ -12,6 +12,7 @@ import type {
   CloudTaskState,
   CloudTaskType,
   GameConfig,
+  ModPersistLock,
   WalPhase,
   WalRecoveryItem,
   WalTransaction
@@ -379,6 +380,22 @@ function stripDisabledPrefix(name: string): string {
   let base = name
   while (base.startsWith('DISABLED_')) base = base.slice('DISABLED_'.length)
   return base
+}
+
+/** 清单快照里只保留结构完整的锁定数据：键必须是字符串，值必须能安全注入 ini */
+function sanitizePersistLock(raw: any): ModPersistLock | undefined {
+  if (!raw || typeof raw !== 'object' || !raw.values || typeof raw.values !== 'object') return undefined
+  const values: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw.values)) {
+    if (typeof value !== 'string' || !value.trim()) continue
+    if (/[\r\n;#[\]=\\]/.test(value)) continue
+    values[String(key).toLowerCase()] = value.trim()
+  }
+  if (Object.keys(values).length === 0) return undefined
+  return {
+    lockedAt: typeof raw.lockedAt === 'string' ? raw.lockedAt : '',
+    values
+  }
 }
 
 function assertSingleSegment(value: string, label: string): string {
@@ -2255,7 +2272,8 @@ export class CloudArchiveService {
       brokenReason: typeof meta.brokenReason === 'string' ? meta.brokenReason : undefined,
       brokenDate: typeof meta.brokenDate === 'string' ? meta.brokenDate : undefined,
       tags: Array.isArray(meta.tags) ? meta.tags : undefined,
-      coverFileName
+      coverFileName,
+      persistLock: sanitizePersistLock(meta.persistLock)
     }
   }
 
@@ -2282,6 +2300,7 @@ export class CloudArchiveService {
     await fs.promises.mkdir(toWinLongPath(modDir), { recursive: true })
     const snapshot = entry.metaSnapshot || {}
     const coverFileName = normalizeCoverRelPath(modDir, snapshot.coverFileName) || undefined
+    const skeletonLock = sanitizePersistLock(snapshot.persistLock)
     const cloudArchive = {
       schemaVersion: 1,
       status: 'archived',
@@ -2309,6 +2328,9 @@ export class CloudArchiveService {
       brokenReason: snapshot.brokenReason,
       brokenDate: snapshot.brokenDate,
       coverImage: coverFileName,
+      // 骨架必须带锁定快照：归档后 mod.json 只剩骨架，丢了就等于跨设备恢复后锁定值消失。
+      // 远端清单是不可信输入，读侧也过一遍清洗，防止手改清单把非法值带进 d3dx_user.ini
+      ...(skeletonLock ? { persistLock: skeletonLock } : {}),
       cloudArchive
     }
     fs.writeFileSync(
