@@ -794,7 +794,7 @@ export class ModEngine {
       try {
         this.persistBridgeManager.syncModPersistOnToggle(this.envRoot, this.modFolderPath, dstPath, false)
         if (this.persistBridgeCacheSize > 0) {
-          this.persistBridgeManager.pruneCache(this.envRoot, this.persistBridgeCacheSize)
+          this.persistBridgeManager.pruneCache(this.envRoot, this.persistBridgeCacheSize, this.modFolderPath)
         }
       } catch (pErr) {
         console.warn('Persist bridge snapshot error on disable:', pErr)

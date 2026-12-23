@@ -141,6 +141,8 @@ npm start
 - **修复/重置的备份语义**：`*.qaqm-inibak-<stamp>` 是修复前备份，由 `ini-backup.ts` 列出/回滚（部分失败必须保留备份）；`*.qaqm-persistbak` 是 Persist Bridge 留存的原始 ini 备份，`mod-engine.restorePersistBakFiles` 还原即「重置 ini」。`fix:*` 与 `iniBackup:restore` 必须走主进程侧单飞互斥，防止并发互踩备份
 - **切换游戏必须调用 `applyActiveGame()`**：它负责同步 `modEngine.setModFolderPath`、`modEngine.setPersistBridge(envRoot)`、`conflictDetector.setModFolderPath` 并向两个窗口广播。绕过它会留下指向旧游戏的服务状态
 - **Persist Bridge 依赖 envRoot**（Mod 目录的上级 XXMI 运行时目录）；`persistBridgeEnabled` 为 false 或 envRoot 为空时全部持久化逻辑静默跳过
+- **state 缓存的 mtime 就是「最近使用时间」**：`pruneCache` 按 mtime 淘汰，所以 `writeBridgeStateFiles` 必须在每次切换/改值后 `utimesSync` 刷新（内容没变也要刷），否则刚用过的 Mod 会被先清掉；`syncAllActiveMods` 批量自愈时传 `touch: false` 跳过刷新，避免一次启用把所有 state 的 mtime 抹平
+- **state 文件带 `; qaqm-src: <canonical 相对路径>` 标记**：`pruneCache(envRoot, size, modsRoot)` 靠它清理源 Mod 已删除/改名的孤儿 state。没有该标记的是旧版文件，无从判断归属，只能保守保留；新增写 state 的地方必须传 `source`，否则新文件同样无法被回收
 - `buffer` 必须在 `vite.config.main.ts` 的 `external` 中：`iconv-lite` → `safer-buffer` 会 `require('buffer')`，不 external 会生成坏 shim 导致启动崩溃
 - Overlay 与主界面共用同一个 renderer bundle，靠 URL 含 `overlay` 分流（`main.tsx`）；主窗和 overlay 各有一份 React 树，状态不共享，只能靠 IPC 事件同步
 - 角色名以国服官方名为准，任何来源（GameBanana 分类、压缩包名、标题）的角色名都要经 `normalizeCharacterName` 归一，禁止直接落盘成目录名

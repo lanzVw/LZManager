@@ -670,7 +670,11 @@ export class PersistBridgeManager {
     fs.writeFileSync(activeIniPath, content, 'utf8')
   }
 
-  private writeBridgeStateFiles(envRoot: string, variables: ModPersistVariable[]) {
+  private writeBridgeStateFiles(
+    envRoot: string,
+    variables: ModPersistVariable[],
+    source?: { modsRoot: string; modFullPath: string; touch?: boolean }
+  ) {
     const groups = new Map<string, Map<string, ModPersistVariable>>()
     for (const variable of variables) {
       // 非桥接 Mod 也要留 state：d3dx_user 在停用期间可能被 3DMigoto 重写。
@@ -680,6 +684,12 @@ export class PersistBridgeManager {
       groups.get(stateHash)!.set(variable.canonicalName, variable)
     }
 
+    // 记录 state 的来源 Mod 目录，pruneCache 据此清理源已不存在的孤儿 state。
+    // 存成 canonical 相对路径（已剥 DISABLED_），停用/启用不会导致路径漂移。
+    const sourceDir = source
+      ? this.normalizePersistRelativePath(path.relative(source.modsRoot, source.modFullPath))
+      : ''
+
     const cacheDir = path.join(envRoot, 'qaqm', 'cache')
     if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true })
     const activeIniPath = path.join(envRoot, 'qaqm', 'qaqm_persist_active.ini')
@@ -688,6 +698,7 @@ export class PersistBridgeManager {
       const stateFileName = `qaqm_state_${stateHash}.ini`
       const statePath = path.join(cacheDir, stateFileName)
       const stateContent = [
+        ...(sourceDir ? [`; qaqm-src: ${sourceDir}`] : []),
         `namespace = QAQM\\Persist\\Bridge_${stateHash}`,
         '',
         '[Constants]',
@@ -696,6 +707,13 @@ export class PersistBridgeManager {
       ].join('\n')
       const existing = fs.existsSync(statePath) ? fs.readFileSync(statePath, 'utf8') : ''
       if (existing !== stateContent) fs.writeFileSync(statePath, stateContent, 'utf8')
+      // 内容没变时不写文件，mtime 会一直停在首次写入；而 pruneCache 用 mtime 当
+      // “最近使用时间”淘汰，必须每次同步都刷新，否则刚切换过的 Mod 会先被清掉。
+      // 批量自愈（syncAllActiveMods）不刷新，避免每次启用都把所有 state 的 mtime 抹平。
+      if (source?.touch !== false) {
+        const now = new Date()
+        try { fs.utimesSync(statePath, now, now) } catch (_) {}
+      }
       this.addIncludeToActiveFile(activeIniPath, stateFileName)
     }
   }
@@ -793,6 +811,7 @@ export class PersistBridgeManager {
 
     const info = this.getModPersistInfo(modFullPath, modsRoot, envRoot)
     if (!info.hasPersist) return false
+    const source = { modsRoot, modFullPath }
 
     if (enabling) {
       // 1. 将该 Mod 的持久化值写回 d3dx_user.ini
@@ -802,11 +821,11 @@ export class PersistBridgeManager {
         this.setD3dxUserConstant(constantsMap, qualifiedKey, v.currentValue)
       }
       this.writeD3dxUserConstants(d3dxUserPath, constantsMap, prefixLines, suffixLines)
-      this.writeBridgeStateFiles(envRoot, info.variables)
+      this.writeBridgeStateFiles(envRoot, info.variables, source)
       return true
     } else {
       // 停用前把桥接变量当前值固化到 state 文件，重新启用时仍可加载
-      this.writeBridgeStateFiles(envRoot, info.variables)
+      this.writeBridgeStateFiles(envRoot, info.variables, source)
       return true
     }
   }
@@ -841,12 +860,44 @@ export class PersistBridgeManager {
   }
 
   /**
-   * 限制缓存文件数量，超出上限时淘汰最旧的缓存文件
+   * 读取 state 文件里记录的来源 Mod 相对路径（writeBridgeStateFiles 写入的 qaqm-src 标记）
    */
-  public pruneCache(envRoot: string, maxCacheSize: number = 15) {
+  private readStateSourcePath(statePath: string): string {
+    try {
+      const content = fs.readFileSync(statePath, 'utf8')
+      const match = content.match(/^\s*;\s*qaqm-src:\s*(.+?)\s*$/im)
+      return match ? match[1].trim() : ''
+    } catch (_) {
+      return ''
+    }
+  }
+
+  /**
+   * state 标记的 canonical 相对路径对应的 Mod 目录是否还在（启用或 DISABLED_ 停用都算存在）
+   */
+  private isSourceModPresent(modsRoot: string, canonicalRel: string): boolean {
+    const segments = canonicalRel.split('\\').filter(Boolean)
+    if (segments.length === 0) return true
+    // 越界路径不参与孤儿判定，保守保留
+    if (segments.some((s) => s === '..' || s === '.')) return true
+    const direct = path.join(modsRoot, ...segments)
+    if (fs.existsSync(direct)) return true
+    // 停用态目录名带 DISABLED_ 前缀，canonical 路径已剥掉，需要补回去再试一次
+    const leaf = segments[segments.length - 1]
+    segments[segments.length - 1] = `DISABLED_${leaf}`
+    return fs.existsSync(path.join(modsRoot, ...segments))
+  }
+
+  /**
+   * 限制缓存文件数量，超出上限时淘汰最久未使用的缓存文件。
+   * 同时清理「来源 Mod 已不存在」的孤儿 state——否则上限调大后这些孤儿会长期占名额，
+   * 还继续挂在 qaqm_persist_active.ini 上被游戏加载。
+   */
+  public pruneCache(envRoot: string, maxCacheSize: number = 15, modsRoot?: string) {
     if (maxCacheSize <= 0) return
     const cacheDir = path.join(envRoot, 'qaqm', 'cache')
     if (!fs.existsSync(cacheDir)) return
+    const activeIniPath = path.join(envRoot, 'qaqm', 'qaqm_persist_active.ini')
     try {
       const files = fs.readdirSync(cacheDir)
         .filter(f => f.toLowerCase().startsWith('qaqm_state_') && f.toLowerCase().endsWith('.ini'))
@@ -856,13 +907,32 @@ export class PersistBridgeManager {
           try { mtime = fs.statSync(fullPath).mtimeMs } catch (_) {}
           return { name: f, fullPath, mtime }
         })
-      if (files.length > maxCacheSize) {
-        files.sort((a, b) => a.mtime - b.mtime)
-        const toDelete = files.slice(0, files.length - maxCacheSize)
+
+      let alive = files
+      if (modsRoot && fs.existsSync(modsRoot)) {
+        alive = []
+        for (const item of files) {
+          const sourceRel = this.readStateSourcePath(item.fullPath)
+          // 没有 qaqm-src 标记的是旧版本写下的文件，无法判断归属，保守保留
+          const orphan = !!sourceRel && !this.isSourceModPresent(modsRoot, sourceRel)
+          if (!orphan) {
+            alive.push(item)
+            continue
+          }
+          try {
+            fs.unlinkSync(item.fullPath)
+            this.removeIncludeFromActiveFile(activeIniPath, item.name)
+          } catch (_) {}
+        }
+      }
+
+      if (alive.length > maxCacheSize) {
+        alive.sort((a, b) => a.mtime - b.mtime)
+        const toDelete = alive.slice(0, alive.length - maxCacheSize)
         for (const item of toDelete) {
           try {
             fs.unlinkSync(item.fullPath)
-            this.removeIncludeFromActiveFile(path.join(envRoot, 'qaqm', 'qaqm_persist_active.ini'), item.name)
+            this.removeIncludeFromActiveFile(activeIniPath, item.name)
           } catch (_) {}
         }
       }
@@ -917,7 +987,7 @@ export class PersistBridgeManager {
           ? { ...item, currentValue: nextValue }
           : item
       )
-      this.writeBridgeStateFiles(envRoot, updatedVariables)
+      this.writeBridgeStateFiles(envRoot, updatedVariables, { modsRoot, modFullPath })
 
       return {
         success: true,
@@ -959,7 +1029,7 @@ export class PersistBridgeManager {
         this.setD3dxUserConstant(constantsMap, qualifiedKey, v.defaultValue)
       }
       this.writeD3dxUserConstants(d3dxUserPath, constantsMap, prefixLines, suffixLines)
-      this.writeBridgeStateFiles(envRoot, resetVariables)
+      this.writeBridgeStateFiles(envRoot, resetVariables, { modsRoot, modFullPath })
 
       return {
         success: true,
@@ -994,7 +1064,9 @@ export class PersistBridgeManager {
           const modPath = path.join(charPath, md.name)
           const info = this.getModPersistInfo(modPath, modsRoot, envRoot)
           if (info.hasPersist) {
-            this.writeBridgeStateFiles(envRoot, info.variables)
+            // touch: false —— 自愈是批量行为，刷新 mtime 会把所有 state 的“最近使用时间”抹平，
+            // 让 pruneCache 的 LRU 失去意义。
+            this.writeBridgeStateFiles(envRoot, info.variables, { modsRoot, modFullPath: modPath, touch: false })
             for (const v of info.variables) {
               const qualifiedKey = `$\\${v.namespace}\\${v.name}`
               if (v.supported && !constantsMap.has(qualifiedKey.toLowerCase())) {

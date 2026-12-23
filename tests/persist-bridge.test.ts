@@ -410,3 +410,88 @@ describe('PersistBridgeManager namespace mapping', () => {
     })
   })
 })
+
+describe('PersistBridgeManager state cache pruning', () => {
+  function addMod(mods: string, name: string) {
+    const dir = path.join(mods, 'Character', name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'main.ini'),
+      `namespace = Ns\\${name}\n\n[Constants]\nglobal persist $value = 0\n`,
+      'utf8'
+    )
+    return dir
+  }
+
+  it('records the source mod and refreshes mtime even when the content is unchanged', () => {
+    const f = fixture('main.ini', 'namespace = Src\\Mod\n\n[Constants]\nglobal persist $value = 0\n')
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), '[Constants]\n$\\Src\\Mod\\value = 1\n', 'utf8')
+    const manager = new PersistBridgeManager()
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    const statePath = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${info.hash}.ini`)
+
+    manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)
+    expect(fs.readFileSync(statePath, 'utf8')).toContain('; qaqm-src: Character\\Skin')
+
+    const old = new Date(Date.now() - 7 * 24 * 3600 * 1000)
+    fs.utimesSync(statePath, old, old)
+    manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)
+    expect(fs.statSync(statePath).mtimeMs).toBeGreaterThan(old.getTime() + 60_000)
+  })
+
+  it('drops state whose source mod no longer exists', () => {
+    const f = fixture('main.ini', 'namespace = Keep\\Mod\n\n[Constants]\nglobal persist $value = 0\n')
+    const gone = addMod(f.mods, 'Gone')
+    const manager = new PersistBridgeManager()
+    const keepHash = manager.getModPersistInfo(f.mod, f.mods, f.root).hash
+    const goneHash = manager.getModPersistInfo(gone, f.mods, f.root).hash
+    manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)
+    manager.syncModPersistOnToggle(f.root, f.mods, gone, false)
+
+    const keepState = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${keepHash}.ini`)
+    const goneState = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${goneHash}.ini`)
+    expect(fs.existsSync(keepState)).toBe(true)
+    expect(fs.existsSync(goneState)).toBe(true)
+
+    fs.rmSync(gone, { recursive: true, force: true })
+    manager.pruneCache(f.root, 200, f.mods)
+
+    expect(fs.existsSync(keepState)).toBe(true)
+    expect(fs.existsSync(goneState)).toBe(false)
+    const active = fs.readFileSync(path.join(f.root, 'qaqm', 'qaqm_persist_active.ini'), 'utf8')
+    expect(active).not.toContain(`qaqm_state_${goneHash}`)
+  })
+
+  it('keeps state for mods that are merely disabled', () => {
+    const f = fixture('main.ini', 'namespace = Off\\Mod\n\n[Constants]\nglobal persist $value = 0\n')
+    const manager = new PersistBridgeManager()
+    const hash = manager.getModPersistInfo(f.mod, f.mods, f.root).hash
+    manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)
+    const statePath = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${hash}.ini`)
+
+    fs.renameSync(f.mod, path.join(f.mods, 'Character', 'DISABLED_Skin'))
+    manager.pruneCache(f.root, 200, f.mods)
+
+    expect(fs.existsSync(statePath)).toBe(true)
+  })
+
+  it('evicts the least recently synced state first', () => {
+    const f = fixture('main.ini', 'namespace = Old\\Mod\n\n[Constants]\nglobal persist $value = 0\n')
+    const other = addMod(f.mods, 'Fresh')
+    const manager = new PersistBridgeManager()
+    const oldHash = manager.getModPersistInfo(f.mod, f.mods, f.root).hash
+    const freshHash = manager.getModPersistInfo(other, f.mods, f.root).hash
+    manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)
+    manager.syncModPersistOnToggle(f.root, f.mods, other, false)
+
+    const oldState = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${oldHash}.ini`)
+    const freshState = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${freshHash}.ini`)
+    const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000)
+    fs.utimesSync(oldState, weekAgo, weekAgo)
+
+    manager.pruneCache(f.root, 1)
+
+    expect(fs.existsSync(oldState)).toBe(false)
+    expect(fs.existsSync(freshState)).toBe(true)
+  })
+})
