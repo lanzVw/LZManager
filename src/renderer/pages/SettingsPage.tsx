@@ -228,22 +228,21 @@ const UPDATE_NOTES: UpdateNote[] = [
   {
     kind: 'feature',
     items: [
-      '新增云端冷归档：支持标准 WebDAV 与 OpenList + 115 网盘，把 Mod 加密打包上传，本地仅保留轻量骨架以释放磁盘空间，并可随时从云端恢复。',
-      '归档与恢复支持实时进度、取消、限速、失败后手动重试，以及在游戏运行时自动暂停、退出后继续。',
-      '详情页与 Mod 右键菜单新增云端归档操作；删除 Mod 时可选择仅删除本地，或同时删除云端归档。'
+      '新增手动锁定参数：Mod 详情页可把当前一套参数锁进 Mod 自身的 mod.json，锁定期禁止改动，解锁后再调整，不受缓存淘汰或「清空状态缓存」影响。',
+      '游戏内悬浮窗同步支持锁定与解锁参数，并与主界面双向实时刷新；锁定值随市场更新与云端归档保留。'
     ]
   },
   {
     kind: 'improvement',
     items: [
-      '游戏内悬浮窗会拦截对已归档 Mod 的切换并提示从主界面恢复，应用预设时跳过已归档项，并准确反馈完整生效、部分生效或失败。',
-      '远端限流或暂时不可用时会按服务端建议退避重试，达到上限后给出明确原因；上传与恢复前后校验归档完整性，异常中断的目录交换可通过恢复队列重试或人工处理。'
+      '状态记忆缓存数量档位扩展为 10 / 20 / 50 / 100 / 200 款，并改为按最近使用时间淘汰，自动清理源 Mod 已删除或改名的孤儿缓存。'
     ]
   },
   {
     kind: 'fix',
     items: [
-      '修复云端归档在收尾、准备骨架或网络建连阶段忽略暂停与取消的问题，避免后台挂起、交换已暂停的 Mod 或留下未清理的临时现场。'
+      '修复目录名带方括号（如 [OG] 前缀）的 Mod 被误判为非法 namespace、持久化参数无法记忆与调节的问题。',
+      '修复标准输出断管（EPIPE）可能触发主进程内部错误弹窗的问题。'
     ]
   }
 ]
@@ -2330,7 +2329,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </h3>
                   </div>
                 </div>
-                <Badge variant="primary" size="sm" className="tabular-nums-strict">2026-12-18</Badge>
+                <Badge variant="primary" size="sm" className="tabular-nums-strict">2026-12-24</Badge>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
