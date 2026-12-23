@@ -57,7 +57,8 @@ function normalizeNamespace(value: string): string {
 }
 
 function isSafeNamespace(value: string): boolean {
-  return !!value && !/[\r\n;#=[\]"'$]/.test(value)
+  // 与 PersistBridgeManager.isSafeNamespace 保持一致：方括号是合法路径字符，见该处注释
+  return !!value && !/[\r\n;#="'$]/.test(value)
 }
 
 function canonicalValue(value: string): string | null {

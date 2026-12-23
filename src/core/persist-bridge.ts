@@ -370,7 +370,11 @@ export class PersistBridgeManager {
   }
 
   private isSafeNamespace(namespace: string): boolean {
-    return !!namespace && !/[\r\n;#=[\]"'$]/.test(namespace)
+    // 方括号必须放行：3DMigoto 的 namespace 就是 Mods 相对路径，
+    // 装过 "[OG]Eldreda Skin Toggle" 这类带方括号的 Mod 后，游戏自己会把它写进
+    // d3dx_user.ini（$\Mods\角色\[OG]xxx\a.ini\var = 1），足以证明合法。
+    // 只有换行、注释符、等号、引号、$ 会破坏 ini 解析，才需要拒绝。
+    return !!namespace && !/[\r\n;#="'$]/.test(namespace)
   }
 
   /**

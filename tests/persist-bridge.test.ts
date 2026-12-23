@@ -495,3 +495,59 @@ describe('PersistBridgeManager state cache pruning', () => {
     expect(fs.existsSync(freshState)).toBe(true)
   })
 })
+
+describe('PersistBridgeManager bracket folder names', () => {
+  function bracketFixture() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-persist-bracket-'))
+    roots.push(root)
+    const mods = path.join(root, 'Mods')
+    const mod = path.join(mods, '艾尔妲·挽昼', '[OG]Eldreda Skin Toggle')
+    fs.mkdirSync(mod, { recursive: true })
+    fs.mkdirSync(path.join(root, 'qaqm'), { recursive: true })
+    fs.writeFileSync(
+      path.join(mod, 'EldredaSkinToggle(OG).ini'),
+      '[Constants]\nglobal persist $q5e7e41c8f3ab = 1\n',
+      'utf8'
+    )
+    return { root, mods, mod }
+  }
+
+  it('treats a namespace containing square brackets as supported', () => {
+    const f = bracketFixture()
+    const manager = new PersistBridgeManager()
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+
+    expect(info.variables[0].namespace).toBe(
+      'Mods\\艾尔妲·挽昼\\[OG]Eldreda Skin Toggle\\EldredaSkinToggle(OG).ini'
+    )
+    expect(info.variables[0].supported).toBe(true)
+  })
+
+  it('snapshots and restores values for a bracketed mod path', () => {
+    const f = bracketFixture()
+    fs.writeFileSync(
+      path.join(f.root, 'd3dx_user.ini'),
+      '[Constants]\n$\\Mods\\艾尔妲·挽昼\\[OG]Eldreda Skin Toggle\\EldredaSkinToggle(OG).ini\\q5e7e41c8f3ab = 3\n',
+      'utf8'
+    )
+    const manager = new PersistBridgeManager()
+    const hash = manager.getModPersistInfo(f.mod, f.mods, f.root).hash
+
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)).toBe(true)
+    const statePath = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${hash}.ini`)
+    expect(fs.readFileSync(statePath, 'utf8')).toContain('global persist $q5e7e41c8f3ab = 3')
+
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), '[Constants]\n', 'utf8')
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, true)).toBe(true)
+    expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain(
+      '$\\Mods\\艾尔妲·挽昼\\[OG]Eldreda Skin Toggle\\EldredaSkinToggle(OG).ini\\q5e7e41c8f3ab = 3'
+    )
+  })
+
+  it('still rejects namespaces with characters that break ini parsing', () => {
+    // 注意不能用 # 或 ; 测：parseIniNamespace 会把它们当行内注释截断，非法字符根本到不了校验处
+    const f = fixture('main.ini', 'namespace = Bad$Namespace\n\n[Constants]\nglobal persist $var = 1\n')
+    const manager = new PersistBridgeManager()
+    expect(manager.getModPersistInfo(f.mod, f.mods, f.root).variables[0].supported).toBe(false)
+  })
+})
