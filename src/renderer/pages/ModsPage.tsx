@@ -848,6 +848,12 @@ export const ModsPage: React.FC<ModsPageProps> = ({
 
   const refreshMaintenance = () => { onRefresh(); loadConflicts() }
 
+  // 从详情页返回（含顶部标签直接切回）时组件重新挂载，先拉一次最新扫描，保证锁定/云端等角标立即更新
+  useEffect(() => {
+    onRefresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // 归档/恢复的终态由主进程广播，任务完成时列表里的 cloudStatus 才会变；这里只订阅一次事件，不轮询
   useEffect(() => {
     if (!cloudStateEvent || !activeGame?.id) return

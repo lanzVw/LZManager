@@ -434,8 +434,7 @@ export default function App() {
       modsViewBeforeDetailRef.current = null
     }
     setSelectedModPath(null)
-    scanMods()
-  }, [scanMods])
+  }, [])
 
   // 切换单个 Mod
   const handleToggleMod = async (

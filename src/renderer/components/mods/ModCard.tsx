@@ -132,11 +132,10 @@ const ModCardBase: React.FC<ModCardProps> = ({
           )}
           {mod.isBaseMod && (
             <div
-              className="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-primary text-primary-fg font-semibold text-[10px] shadow-xs"
+              className="flex items-center justify-center w-6 h-6 rounded-full bg-neutral-500 text-white shadow-xs"
               title={`基底 Mod${mod.baseModNamespace ? ` · namespace ${mod.baseModNamespace}` : ''}`}
             >
-              <Layers className="w-3 h-3" />
-              <span>基底 Mod</span>
+              <Layers className="w-3.5 h-3.5" />
             </div>
           )}
           {(mod.cloudStatus === 'archived' || mod.hasPersistLock) && (
