@@ -120,6 +120,8 @@ export interface ModItem {
   /** 云端包解压后的原始体积（archived 与 local_synced 都投影，供 UI 展示云端体积） */
   cloudArchivedSize?: number
   cloudArchiveId?: string
+  /** 是否已在 mod.json 锁定持久化参数（列表卡片角标用） */
+  hasPersistLock?: boolean
 }
 
 export interface ModDetailedInfo {

@@ -4,10 +4,10 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   Cloud,
-  CloudOff,
   FolderInput,
   Image as ImageIcon,
   Layers,
+  Lock,
   Pin,
   XCircle,
   Zap
@@ -139,15 +139,25 @@ const ModCardBase: React.FC<ModCardProps> = ({
               <span>基底 Mod</span>
             </div>
           )}
-          {mod.cloudStatus === 'archived' && (
-            <Badge
-              variant="primary"
-              className="shadow-xs"
-              title="本地仅保留轻量骨架，完整文件保存在云端"
-            >
-              <CloudOff className="w-3 h-3" />
-              已归档
-            </Badge>
+          {(mod.cloudStatus === 'archived' || mod.hasPersistLock) && (
+            <div className="flex items-center gap-1.5">
+              {mod.cloudStatus === 'archived' && (
+                <span
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-success text-white shadow-xs"
+                  title="已归档：本地仅保留轻量骨架，完整文件保存在云端"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                </span>
+              )}
+              {mod.hasPersistLock && (
+                <span
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-500 text-white shadow-xs"
+                  title="已锁定参数：需解锁后才能操作"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                </span>
+              )}
+            </div>
           )}
           {mod.cloudStatus === 'local_synced' && (
             <Badge

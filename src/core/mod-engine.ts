@@ -523,6 +523,7 @@ export class ModEngine {
             let cloudStatus: ModItem['cloudStatus']
             let cloudArchivedSize: number | undefined
             let cloudArchiveId: string | undefined
+            let hasPersistLock = false
 
             try {
               const metaPath = path.join(fullModPath, 'mod.json')
@@ -538,6 +539,10 @@ export class ModEngine {
                 }
                 if (metaData?.baseMod === true) {
                   explicitBaseMod = true
+                }
+                const persistLock = metaData?.persistLock
+                if (persistLock && typeof persistLock === 'object' && persistLock.values && typeof persistLock.values === 'object' && Object.keys(persistLock.values).length > 0) {
+                  hasPersistLock = true
                 }
                 const cloud = this.normalizeCloudArchiveMeta(metaData?.cloudArchive)
                 if (cloud) {
@@ -575,7 +580,8 @@ export class ModEngine {
               baseModNamespace: baseInfo?.namespace || undefined,
               ...(cloudStatus ? { cloudStatus } : {}),
               ...(cloudArchivedSize !== undefined ? { cloudArchivedSize } : {}),
-              ...(cloudArchiveId ? { cloudArchiveId } : {})
+              ...(cloudArchiveId ? { cloudArchiveId } : {}),
+              ...(hasPersistLock ? { hasPersistLock } : {})
             })
           }
         } catch (err) {

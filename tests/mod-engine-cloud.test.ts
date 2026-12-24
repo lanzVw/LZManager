@@ -113,6 +113,17 @@ describe('scanMods：临时目录忽略与云字段投影', () => {
     expect(item!.cloudArchivedSize).toBeUndefined()
     expect(item!.cloudArchiveId).toBeUndefined()
   })
+
+  it('投影 mod.json.persistLock 为 hasPersistLock：仅非空 values 视为已锁定', async () => {
+    makeMod('角色A', 'LockedMod', { persistLock: { lockedAt: '2026-12-24T00:00:00.000Z', values: { 'mods\\a\\x': '1' } } })
+    makeMod('角色A', 'EmptyLock', { persistLock: { lockedAt: '2026-12-24T00:00:00.000Z', values: {} } })
+    makeMod('角色A', 'NoLock', { name: '普通' })
+
+    const mods = (await engine.scanMods())['角色A']
+    expect(mods.find((m) => m.name === 'LockedMod')!.hasPersistLock).toBe(true)
+    expect(mods.find((m) => m.name === 'EmptyLock')!.hasPersistLock).toBeUndefined()
+    expect(mods.find((m) => m.name === 'NoLock')!.hasPersistLock).toBeUndefined()
+  })
 })
 
 describe('toggleMod：已归档拦截', () => {
